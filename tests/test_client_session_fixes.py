@@ -42,6 +42,18 @@ public class SessionFixFixture {
    before=gcCount();for(int i=0;i<128;i++)churn=new byte[1024*1024];check(gcCount()>before);
    System.out.println("SCOPED_GC_PASS skip="+skip);return;
   }
+  if(args[0].equals("background-gc")){
+   Object[] live=new Object[300_000];for(int i=0;i<live.length;i++)live[i]=new byte[400];
+   System.gc();ClientWorldGc.reportPolicy();
+   long start=System.nanoTime();System.gc();long direct=System.nanoTime()-start;
+   long before=gcCount(),deadline=System.nanoTime()+10_000_000_000L;
+   start=System.nanoTime();ClientWorldGc.gc();long requested=System.nanoTime()-start;
+   ClientWorldGc.gc(); // Coalesced with the running cycle, or a second cycle if that was already over.
+   while(gcCount()==before&&System.nanoTime()<deadline)Thread.sleep(5);
+   check(gcCount()>before&&live[live.length-1]!=null);
+   if(requested>direct/2)throw new AssertionError("game loop waited "+requested/1000+" us; direct "+direct/1000+" us");
+   System.out.println("BACKGROUND_GC_PASS requestUs="+requested/1000+" directUs="+direct/1000);return;
+  }
   byte[] original=Files.readAllBytes(Path.of(args[1]));
   byte[] changed=ClientGlCapabilities.patch(original,false);
   check(Arrays.equals(original,ClientGlCapabilities.patch(changed,true)));
@@ -139,6 +151,13 @@ public class PrivateSessionFixture {
 
     def test_opt_in_skips_periodic_request_but_retains_pressure_and_other_gc(self):
         self.assertIn('SCOPED_GC_PASS skip=true',self.run_fixture('gc',flags=['-Dwurm.client.skipPeriodicGc=true']))
+
+    def test_smooth_collector_runs_the_periodic_request_beside_the_game_loop(self):
+        r=subprocess.run(['java','-Xms256m','-Xmx512m','-XX:+UseG1GC','-XX:MaxGCPauseMillis=50','-XX:+ExplicitGCInvokesConcurrent',
+            '-Dwurm.client.backgroundWorldGc=true','-cp',str(self.classes),'client.SessionFixFixture','background-gc'],
+            capture_output=True,text=True,timeout=60)
+        self.assertEqual(r.returncode,0,r.stdout+r.stderr);self.assertIn('BACKGROUND_GC_PASS',r.stdout)
+        self.assertIn('skipPeriodic=false background=true',r.stdout);self.assertIn('WORLD_GC_REQUEST action=background',r.stdout)
 
     def test_authored_wav_decodes_to_exact_silent_pcm(self):
         r=subprocess.run(['java','-cp',str(self.classes),'client.PrivateSessionFixture','wav'],capture_output=True,text=True,timeout=10)

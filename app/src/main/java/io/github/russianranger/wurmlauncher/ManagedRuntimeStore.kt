@@ -3,7 +3,6 @@ package io.github.russianranger.wurmlauncher
 import java.io.File
 import java.io.InputStream
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Properties
 import java.util.UUID
@@ -46,7 +45,7 @@ class ManagedRuntimeStore(
         val pointer = File(home, "current")
         if (!pointer.isFile) return null
         val id = pointer.readText().trim()
-        require(GENERATION.matches(id)) { "Invalid managed-runtime pointer." }
+        require(GENERATION.matches(id)) { "The record of which server import is active is damaged. Import the server ZIP again; your working world is kept." }
         val folder = File(home, id)
         val props = Properties().apply { File(folder, "import.properties").inputStream().use { load(it) } }
         val runtime = File(folder, props.getProperty("runtime"))
@@ -58,6 +57,10 @@ class ManagedRuntimeStore(
                 .associate { it.removePrefix("sha256.") to props.getProperty(it) })
     }
 
+    /** Call under the owner's lock, before cleanup can treat an unselected import as left over. */
+    fun repairPointer(): Boolean = DurableFiles.repairPointer(File(home, "current"),
+        home.listFiles().orEmpty().filter { GENERATION.matches(it.name) && File(it, "import.properties").isFile })
+
     /** Caller serializes imports. An interrupted process can leave only unselected staging data. */
     fun importZip(input: InputStream, pocJar: ByteArray, progress: (String) -> Unit = {}): Installed {
         return importPreparedZip(input, pocJar, {}, progress)
@@ -68,14 +71,15 @@ class ManagedRuntimeStore(
                           progress: (String) -> Unit = {}): Installed {
         require(sha256(pocJar) == POC_SHA256) { "Packaged POC checksum failed." }
         check(home.isDirectory || home.mkdirs()) { "Cannot create private import storage." }
-        val previous = current()?.generation
-        cleanUnused(previous)
+        repairPointer()
+        // A damaged pointer must not block importing again, or let cleanup guess which import was active.
+        val previous = runCatching { current() }
+        if (previous.isSuccess) cleanUnused(previous.getOrNull()?.generation)
         val id = UUID.randomUUID().toString()
         val stage = File(home, "$id.pending")
         val payload = File(stage, "payload")
         check(payload.mkdirs())
         val generation = File(home, id)
-        val pointerTemp = File(home, "current.pending")
         var committed = false
         try {
             var total = 0L
@@ -158,9 +162,7 @@ class ManagedRuntimeStore(
                 ZipFile(jar).use { require(it.size() > 0) { "Empty JAR: $path" } }
             }
             require(File(root, "lib").isDirectory) { "Missing lib/ directory." }
-            val worlds = root.listFiles().orEmpty().filter {
-                it.isDirectory && (File(it, "wurm.ini").isFile || File(it, "sqlite").isDirectory)
-            }.map { it.name }.sorted()
+            val worlds = worldsIn(root)
             require(worlds.isNotEmpty()) { "No world found. Include Adventure/ (wurm.ini or sqlite/), or another existing world." }
             val poc = File(root, "wurm-arm64-poc.jar")
             if (poc.exists()) {
@@ -197,10 +199,10 @@ class ManagedRuntimeStore(
                 installed.jarHashes.forEach { (path, hash) -> setProperty("sha256.$path", hash) }
             }
             File(stage, "import.properties").outputStream().use { properties.store(it, "Import identity; no Wurm configuration values") }
-            Files.move(stage.toPath(), generation.toPath(), StandardCopyOption.ATOMIC_MOVE)
-            pointerTemp.writeText(id)
-            Files.move(pointerTemp.toPath(), File(home, "current").toPath(),
-                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            progress("Saving imported files to storage…")
+            DurableFiles.syncTree(stage)
+            DurableFiles.publish(stage, generation)
+            DurableFiles.write(File(home, "current"), id)
             committed = true
             // Publication already succeeded. Cleanup failure must not report a failed import.
             runCatching { cleanUnused(id) }
@@ -209,7 +211,6 @@ class ManagedRuntimeStore(
             if (!committed) {
                 stage.deleteRecursively()
                 generation.deleteRecursively()
-                pointerTemp.delete()
             }
         }
     }
@@ -229,5 +230,8 @@ class ManagedRuntimeStore(
         private val GENERATION = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
         private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
         fun sha256(bytes: ByteArray): String = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
+        fun worldsIn(root: File): List<String> = root.listFiles().orEmpty().filter {
+            it.isDirectory && (File(it, "wurm.ini").isFile || File(it, "sqlite").isDirectory)
+        }.map { it.name }.sorted()
     }
 }

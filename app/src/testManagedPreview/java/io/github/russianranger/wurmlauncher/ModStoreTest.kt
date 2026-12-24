@@ -18,8 +18,8 @@ class ModStoreTest {
     private fun zip(files: Map<String,ByteArray>): ByteArray = ByteArrayOutputStream().also { out ->
         ZipOutputStream(out).use { z -> files.forEach { (name,data)->z.putNextEntry(ZipEntry(name)); z.write(data); z.closeEntry() } }
     }.toByteArray()
-    private fun mod(name: String, side: String="server", extra: String="", defaults: String="", config: String="", prefix: String="mods/"): Map<String,ByteArray> {
-        val manifest=Manifest().apply { mainAttributes[Attributes.Name.MANIFEST_VERSION]="1.0"; mainAttributes[Attributes.Name.IMPLEMENTATION_VERSION]="1.2" }
+    private fun mod(name: String, side: String="server", extra: String="", defaults: String="", config: String="", prefix: String="mods/", version: String="1.2"): Map<String,ByteArray> {
+        val manifest=Manifest().apply { mainAttributes[Attributes.Name.MANIFEST_VERSION]="1.0"; mainAttributes[Attributes.Name.IMPLEMENTATION_VERSION]=version }
         val jar=ByteArrayOutputStream().also { out -> JarOutputStream(out,manifest).use { j ->
             fun entry(path: String, data: String) { j.putNextEntry(JarEntry(path)); j.write(data.toByteArray()); j.closeEntry() }
             // Authored class bytes are sufficient for packaging-side interface inventory; JVM loading is tested separately.
@@ -67,6 +67,99 @@ class ModStoreTest {
         val resumed=ModStore(root,"client"); resumed.recover()
         assertEquals(1,resumed.entries().size); assertFalse(resumed.entries().single().enabled)
         assertFalse(File(root,"android-mods").listFiles()!!.any { it.name.startsWith("import-") })
+    }
+    private fun File.tree()=walkTopDown().filter { it.isFile }.associate { it.relativeTo(this).invariantSeparatorsPath to it.readText() }
+    private fun leftovers(root: File)=File(root,"android-mods").listFiles()!!.filter { it.name.startsWith("import-") || it.name.startsWith("removed-") || it.name=="transaction.properties" }
+
+    @Test fun updateReplacesCodeAndReleaseDataButKeepsSettingsAndPlayerFiles() = runtime { root ->
+        for (enabled in listOf(true,false)) {
+            val store=ModStore(root,"client")
+            store.importZip(zip(mod("one","client")+mapOf("mods/one.config" to "volume=1".toByteArray(),"mods/one/lang.txt" to "old words".toByteArray(),
+                "mods/one/markers.txt" to "none".toByteArray(),"mods/one/obsolete.txt" to "old".toByteArray())).inputStream())
+            store.toggle("one",true) // Records the current inventory; the release's own hashes must survive that.
+            File(root,"mods/one.config").writeText("volume=7"); File(root,"mods/one/markers.txt").writeText("my house"); File(root,"mods/one/cache.db").writeText("state")
+            if(!enabled) store.toggle("one",false)
+            val message=store.update("one",zip(mod("one","client",version="2.0")+mapOf("mods/one.config" to "volume=5".toByteArray(),"mods/one/lang.txt" to "new words".toByteArray(),
+                "mods/one/markers.txt" to "none yet".toByteArray(),"mods/one/new.txt" to "new".toByteArray())).inputStream(),false)
+            assertTrue(message,message.startsWith("one updated: 1.2 → 2.0, ${if(enabled) "enabled" else "disabled"}. Kept: one.config, "))
+            val live=File(root,if(enabled) "mods" else "android-mods/disabled/one").tree()
+            assertEquals(setOf("one.properties","one.config","one/one.jar","one/lang.txt","one/markers.txt","one/cache.db","one/new.txt"),live.keys)
+            assertEquals(listOf("volume=7","new words","my house","state"),listOf("one.config","one/lang.txt","one/markers.txt","one/cache.db").map(live::getValue))
+            val entry=ModStore(root,"client").validate().single()
+            assertEquals("2.0" to enabled,entry.version to entry.enabled); assertNull(store.damage(entry)); assertTrue(leftovers(root).isEmpty())
+            // A later update still knows which files belong to this release.
+            store.update("one",zip(mod("one","client",version="2.1")).inputStream(),true)
+            assertEquals(setOf("one.properties","one/one.jar","one/markers.txt","one/cache.db"),File(root,if(enabled) "mods" else "android-mods/disabled/one").tree().keys)
+            store.remove("one")
+        }
+    }
+    @Test fun interruptedUpdateCompletesFromEveryBoundaryAndNeverMixesVersions() {
+        for(enabled in listOf(true,false)) for(boundary in 0..5) runtime { root ->
+            val store=ModStore(root,"client")
+            store.importZip(zip(mod("one","client")+mapOf("mods/one.config" to "volume=7".toByteArray())).inputStream()); if(enabled) store.toggle("one",true)
+            fails { ModStore(root,"client") { index -> if(index==boundary) error("interruption") }.update("one",zip(mod("one","client",version="2.0")).inputStream(),false) }
+            val resumed=ModStore(root,"client"); resumed.recover(); resumed.recover()
+            val entry=resumed.validate().single()
+            assertEquals("2.0" to enabled,entry.version to entry.enabled); assertNull(resumed.damage(entry))
+            assertEquals("volume=7",File(root,(if(enabled) "mods" else "android-mods/disabled/one")+"/one.config").readText())
+            assertTrue(leftovers(root).isEmpty())
+        }
+    }
+    @Test fun rejectedUpdatesLeaveTheInstalledModExactlyAsItWas() = runtime { root ->
+        val store=ModStore(root,"client")
+        store.importZip(zip(mod("one","client")+mod("base","client")).inputStream()); store.toggle("one",true)
+        val before=root.tree()
+        assertTrue(fails { store.update("one",zip(mod("two","client")).inputStream(),false) }.contains("contains two, not one"))
+        assertTrue(fails { store.update("one",zip(mapOf("readme.txt" to byteArrayOf(1))).inputStream(),false) }.contains("not a mod release"))
+        assertTrue(fails { store.update("one",zip(mod("one")).inputStream(),false) }.contains("other side"))
+        assertTrue(fails { store.update("one",zip(mod("one","client",extra="depend.requires=base")).inputStream(),false) }.contains("requires base"))
+        assertTrue(fails { store.importZip(zip(mod("one","client",version="2.0")).inputStream()) }.contains("Use Update"))
+        assertEquals(before,root.tree())
+        File(root,"mods/one.config").writeText("classpath=one.jar,old-extra.jar")
+        assertTrue(fails { store.update("one",zip(mod("one","client",version="2.0")).inputStream(),false) }.contains("don't fit this version"))
+        assertEquals("1.2",store.entries().first { it.name=="one" }.version)
+        store.update("one",zip(mod("one","client",version="2.0")+mod("three","client")).inputStream(),true).let { assertTrue(it,it.endsWith("Also in this ZIP, not changed: three.")) }
+        assertEquals(listOf("one"),store.validate().filter { it.enabled }.map { it.name })
+    }
+    @Test fun removingDeletesOnlyThatModAndRespectsDependencies() = runtime { root ->
+        val store=ModStore(root,"client")
+        store.importZip(zip(mod("base","client")+mod("dependent","client",extra="depend.requires=base")+mapOf("mods/base.config" to "a=1".toByteArray())).inputStream())
+        store.toggle("base",true); store.toggle("dependent",true)
+        assertTrue(fails { store.remove("base") }.contains("requires base")); assertEquals(2,store.validate().size)
+        store.remove("dependent"); store.remove("base")
+        assertTrue(store.validate().isEmpty()); assertTrue(File(root,"mods").tree().isEmpty()); assertTrue(File(root,"android-mods/disabled").tree().isEmpty())
+        store.importZip(zip(mod("base","client")).inputStream()); assertEquals("base",store.entries().single().name)
+        for(boundary in 0..1) {
+            fails { ModStore(root,"client") { index -> if(index==boundary) error("interruption") }.remove("base") }
+            val resumed=ModStore(root,"client"); resumed.recover()
+            assertTrue(resumed.entries().isEmpty()); assertTrue(leftovers(root).isEmpty())
+            resumed.importZip(zip(mod("base","client")).inputStream())
+        }
+    }
+    @Test fun damagedModBlocksOnlyWhileEnabledAndCanAlwaysBeSwitchedOffUpdatedOrRemoved() = runtime { root ->
+        val store=ModStore(root,"client")
+        store.importZip(zip(mod("one","client")+mod("two","client")).inputStream()); store.toggle("one",true); store.toggle("two",true)
+        File(root,"mods/one/one.jar").appendText("damage")
+        assertTrue(fails { store.validate() }.contains("one/one.jar"))
+        store.toggle("one",false)
+        assertEquals(listOf(false,true),store.validate().map { it.enabled })
+        assertTrue(store.damage(store.entries().first())!!.contains("one/one.jar")); assertNull(store.damage(store.entries().last()))
+        assertTrue(store.report().contains("DAMAGED one"))
+        assertTrue(fails { store.toggle("one",true) }.contains("changed")) // Off and on again must not launder the damage.
+        store.update("one",zip(mod("one","client")).inputStream(),false); store.toggle("one",true); assertEquals(2,store.validate().size)
+        File(root,"mods/one/one.jar").delete(); File(root,"mods/one.properties").delete()
+        assertTrue(fails { store.validate() }.contains("one")); store.remove("one")
+        assertEquals(listOf("two"),store.validate().map { it.name })
+    }
+    @Test fun modsImportedByEarlierVersionsKeepEveryDataFileOnTheirFirstUpdate() = runtime { root ->
+        val store=ModStore(root,"client")
+        store.importZip(zip(mod("one","client")+mapOf("mods/one/data.txt" to "old".toByteArray())).inputStream())
+        val manifest=File(root,"android-mods/manifest.properties")
+        manifest.writeText(manifest.readLines().filterNot { ".shipped." in it }.joinToString("\n"))
+        assertEquals(emptyMap<String,String>(),store.entries().single().shipped)
+        store.update("one",zip(mod("one","client",version="2.0")+mapOf("mods/one/data.txt" to "new".toByteArray())).inputStream(),false)
+        assertEquals("old",File(root,"android-mods/disabled/one/one/data.txt").readText())
+        assertEquals("2.0",store.validate().single().version)
     }
     @Test fun dependenciesFromJarDefaultsAndConfigAreEnforced() = runtime { root ->
         val store=ModStore(root,"client")

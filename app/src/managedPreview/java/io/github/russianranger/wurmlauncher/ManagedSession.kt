@@ -62,17 +62,19 @@ object ManagedSession {
         return true
     }
 
-    fun start(context: Context, config: ManagedLaunch, auditCapture: Boolean? = null, finished: () -> Unit): Boolean {
-        if (!claim(context, if (auditCapture == null) "Preparing" else "Checking storage")) return false
+    fun start(context: Context, config: ManagedLaunch, task: ServerTask = ServerTask.RUN, finished: () -> Unit): Boolean {
+        val run = task == ServerTask.RUN
+        if (!claim(context, if (run) "Preparing" else if (task == ServerTask.KEEP_WORLD) "Checking world" else "Checking storage")) return false
         loadedMods=emptySet()
         val owner = ManagedServerController(context.applicationContext, config)
         synchronized(this) { controller = owner }
         Thread({
-            try { if (auditCapture == null) owner.run() else owner.audit(auditCapture) }
+            try { if (run) owner.run() else owner.audit(task) }
             catch (failure: Exception) {
-                status(if (auditCapture != null && failure is InterruptedException) "Stopped" else "Error",
-                    if (auditCapture != null && failure is InterruptedException) "Storage audit cancelled. No server was started." else failure.message ?: "Operation failed")
-                log("[app] ${if (auditCapture == null) "Server launch" else "Storage audit"} failed: $failure")
+                val cancelled = !run && failure is InterruptedException
+                status(if (cancelled) "Stopped" else "Error",
+                    if (cancelled) "Check cancelled. No server was started and the world was not changed." else failure.message ?: "Operation failed")
+                log("[app] ${if (run) "Server launch" else "Storage check"} failed: $failure")
             } finally {
                 synchronized(this) { controller = null; busy = false }
                 OperationGate.leave()

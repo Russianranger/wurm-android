@@ -37,16 +37,17 @@ public class AsyncPublisherCheck {
   Path frame=dir.resolve("frame"),baseline=dir.resolve("baseline");var real=new FramePublisher(frame,16,16);
   for(int i=1;i<=40;i++){fill(real.acquire(),i);real.submit(i,4,7,true,i);}
   real.close();ByteBuffer bytes=ByteBuffer.allocateDirect(1024);fill(bytes,40);FrameFile.writeRgba(baseline,16,16,40,bytes,4,7,true,40);
-  check(Arrays.equals(Files.readAllBytes(frame),Files.readAllBytes(baseline))&&!Files.exists(dir.resolve("frame.pending")));
-  try(var reader=Files.newInputStream(frame)) {
-   byte[] old=Files.readAllBytes(frame);var replacement=new FramePublisher(frame,32,16);fill(replacement.acquire(),51);replacement.submit(51,31,15,false,1);
+  Path newest=FrameFile.rotated(frame,40);
+  check(Arrays.equals(Files.readAllBytes(newest),Files.readAllBytes(baseline))&&!Files.exists(dir.resolve("frame.pending")));
+  try(var reader=Files.newInputStream(newest)) {
+   byte[] old=Files.readAllBytes(newest);var replacement=new FramePublisher(frame,32,16);fill(replacement.acquire(),43);replacement.submit(43,31,15,false,1);
    Thread.currentThread().interrupt();replacement.close();check(Thread.interrupted());
-   check(Arrays.equals(old,reader.readAllBytes())&&Files.size(frame)==36+32*16*4);
+   check(newest.equals(FrameFile.rotated(frame,43))&&Arrays.equals(old,reader.readAllBytes())&&Files.size(newest)==36+32*16*4);
   }
   // Publication failure is observable, drains no bad frame and stops the worker.
-  Path bad=dir.resolve("directory");Files.createDirectory(bad);var failed=new FramePublisher(bad,16,16);fill(failed.acquire(),1);failed.submit(1,1,2,false,0);
+  Path bad=dir.resolve("directory"),blocked=FrameFile.rotated(bad,1);Files.createDirectories(blocked.resolve("kept"));var failed=new FramePublisher(bad,16,16);fill(failed.acquire(),1);failed.submit(1,1,2,false,0);
   try{failed.close();throw new AssertionError();}catch(java.io.IOException expected){check(expected.getMessage().contains("FRAME_PUBLICATION_FAILED"));}
-  check(Files.isDirectory(bad)&&!Files.exists(dir.resolve("directory.pending")));
+  check(Files.isDirectory(blocked.resolve("kept"))&&!Files.exists(dir.resolve("directory.pending")));
   var own=new FramePublisher(dir.resolve("own"),16,16);
   Thread wrong=new Thread(()->{try{own.acquire();error.set(new AssertionError("wrong owner accepted"));}catch(IllegalStateException expected){}catch(Exception e){error.set(e);}});wrong.start();wrong.join();check(error.get()==null);own.close();
   System.out.println("ASYNC_FRAME_PASS buffers=2 fifo=true backpressure=true exactPixels=true atomicReaders=true closeDrained=true errorsPropagated=true");

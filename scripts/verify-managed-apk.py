@@ -1,16 +1,30 @@
 #!/usr/bin/env python3
 """Verify packaged runtime identity and handwritten JVM assets before release."""
+import argparse
 import base64
 import hashlib
+import importlib.util
 import io
 import json
 from pathlib import Path
-import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-with zipfile.ZipFile(sys.argv[1]) as apk:
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("apk")
+parser.add_argument("--diagnostics", action="store_true", help="the APK with AddressSanitizer in its native client libraries")
+args = parser.parse_args()
+spec = importlib.util.spec_from_file_location("elf_pages", ROOT / "scripts/check-elf-pages.py")
+pages = importlib.util.module_from_spec(spec); spec.loader.exec_module(pages)
+ASAN_LIBRARIES = {"libclang_rt.asan-aarch64-android.so", "libc++_shared.so"}
+
+with zipfile.ZipFile(args.apk) as apk:
     dex=b"".join(apk.read(n) for n in apk.namelist() if n.endswith(".dex"))
+    # World safety: no default handler that deletes a damaged database, durable pointers, real kills.
+    assert b"Landroid/database/DatabaseErrorHandler;" in dex
+    for name in ("DurableFiles", "ChildProcess", "FrameFiles", "ServerTask"):
+        assert ("Lio/github/russianranger/wurmlauncher/"+name+";").encode() in dex, name
+    assert b"wurm.client.backgroundWorldGc" in dex and b"-XX:+UseSerialGC" in dex and b"-XX:+UseG1GC" in dex
     for name in ("ServerDatabaseLayout", "ServerRuntimePreparation", "FrameBuffers", "FrameBuffers$Lease", "FrameTimingStats", "ClientMemoryDialog"):
         assert ("Lio/github/russianranger/wurmlauncher/"+name+";").encode() in dex, name
     for name, checksum in {
@@ -27,8 +41,11 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
         assert hashlib.sha256(jre.read("lib/modules")).hexdigest() == info["modulesSha256"]
         assert any(name.startswith("legal/") for name in jre.namelist())
         assert not any(jre.read(name).startswith(b"\x7fELF") for name in jre.namelist() if not name.endswith("/"))
+    assert info["id"].endswith(json.loads((ROOT / "runtime-build/runtime.json").read_text())["sha256"][:12])
     for name, digest in info["nativeSha256"].items():
-        assert hashlib.sha256(apk.read("lib/arm64-v8a/" + name)).hexdigest() == digest, name
+        library = apk.read("lib/arm64-v8a/" + name)
+        assert hashlib.sha256(library).hexdigest() == digest, name
+        assert not pages.problems(library, info["pageAlignment"]), name
     assert hashlib.sha256(apk.read("assets/mod-javassist.jar")).hexdigest() == "eba37290994b5e4868f3af98ff113f6244a6b099385d9ad46881307d3cb01aaf"
     assert apk.read("assets/MOD_DEPENDENCY_NOTICES.txt") and apk.read("assets/JAVASSIST_LICENSE.html")
     assert "assets/modlauncher.jar" not in apk.namelist(), "Loader must be user-imported"
@@ -54,6 +71,8 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
             assert int.from_bytes(helper.read("client/"+name+".class")[6:8], "big") == 61
         assert b"res/wurm-android-missing-sound.wav" in helper.read("client/ClientSoundResources.class")
         assert b"wurm.client.skipPeriodicGc" in helper.read("client/ClientWorldGc.class")
+        assert b"wurm.client.backgroundWorldGc" in helper.read("client/ClientWorldGc.class")
+        assert b"WORLD_CHECK_PASSED" in helper.read("persistence/StorageAudit.class")
         for name in ("ClientAllocationMeasurements", "ClientAllocationMeasurements$Window", "ClientAllocationMeasurements$Sample", "ClientAllocationMeasurements$Allocation"):
             assert int.from_bytes(helper.read("client/"+name+".class")[6:8], "big") == 61
         assert b"client/ClientAllocationMeasurements" in helper.read("client/ClientBootstrap.class")
@@ -94,12 +113,20 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
             assert "com/wurmonline/server/LoginHandler.class" not in jar.namelist(), asset
             assert not any(n.startswith("com/wurmonline/server/items/") for n in jar.namelist()), asset
     graphics = json.loads(apk.read("assets/client-graphics.json"))
-    assert graphics["sources"] == json.loads((ROOT/"graphics-compat/native-sources.json").read_text())
-    assert set(graphics["nativeSha256"]) == {"libwurm_lwjgl3.so", "libwurm_lwjgl3_opengl.so", "libgl4es.so", "libwurm_graphics.so", "libwurm_openal.so", "libclang_rt.asan-aarch64-android.so", "libc++_shared.so"}
-    assert graphics["asanPatches"] == ["6bbf0c30ca4449e325beb2d28db00d258d3a1a10", "1c792d24e0a228ad49cc004a1c26bbd7cd87f030"]
-    assert graphics["nativeHeapDiagnostic"] == "ASan / isolated startup and client graphics stages / LLVM 17.0.2 native ELF TLS with prctl PAC and trampoline BTI fixes"
-    assert graphics["asanRuntimeFlags"] == "-target aarch64-linux-android33 -mbranch-protection=standard -fno-emulated-tls -g"
-    assert b"ASAN_READY" in apk.read("lib/arm64-v8a/libwurm_graphics.so")
+    assert graphics["addressSanitizer"] == args.diagnostics, "Wrong graphics libraries for this APK"
+    sources = json.loads((ROOT/"graphics-compat/native-sources.json").read_text())
+    libraries = {"libwurm_lwjgl3.so", "libwurm_lwjgl3_opengl.so", "libgl4es.so", "libwurm_graphics.so", "libwurm_openal.so"}
+    assert (b"ASAN_READY" in apk.read("lib/arm64-v8a/libwurm_graphics.so")) == args.diagnostics
+    if args.diagnostics:
+        assert set(graphics["nativeSha256"]) == libraries | ASAN_LIBRARIES
+        assert graphics["asanPatches"] == ["6bbf0c30ca4449e325beb2d28db00d258d3a1a10", "1c792d24e0a228ad49cc004a1c26bbd7cd87f030"]
+        assert graphics["nativeHeapDiagnostic"] == "ASan / isolated startup and client graphics stages / LLVM 17.0.2 native ELF TLS with prctl PAC and trampoline BTI fixes"
+        assert graphics["asanRuntimeFlags"] == "-target aarch64-linux-android33 -mbranch-protection=standard -fno-emulated-tls -g"
+    else:
+        sources = {name: pin for name, pin in sources.items() if name not in ("compiler-rt", "llvm-cmake", "llvm")}
+        assert set(graphics["nativeSha256"]) == libraries
+        assert not any("lib/arm64-v8a/"+name in apk.namelist() for name in ASAN_LIBRARIES), "The normal app must not package ASan"
+    assert graphics["sources"] == sources
     for method in ("readbackOpen", "readbackIssue", "readbackCollect", "readbackClose"):
         assert ("Java_wurm_graphics_NativeEgl_"+method).encode() in apk.read("lib/arm64-v8a/libwurm_graphics.so")
     assert graphics["audioBackend"] == "OpenAL Soft 1.23.1 / Android OpenSL ES"
@@ -116,7 +143,8 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
     for name, digest in graphics["nativeSha256"].items():
         data = apk.read("lib/arm64-v8a/"+name)
         assert hashlib.sha256(data).hexdigest() == digest
-        if name.startswith(("libwurm_", "libgl4es")): assert b"__asan_init" in data, name
+        if name.startswith(("libwurm_", "libgl4es")): assert (b"__asan_init" in data) == args.diagnostics, name
+        assert name == "libc++_shared.so" or not pages.problems(data), name # The NDK's copy only supports 4 KB pages.
         assert data[:6] == b"\x7fELF\x02\x01" and int.from_bytes(data[18:20], "little") == 183
     for name, digest in graphics["assetsSha256"].items():
         assert hashlib.sha256(apk.read("assets/"+name)).hexdigest() == digest
@@ -153,4 +181,5 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
         for name in ("org/lwjgl/glfw/GLFW.class", "wurm/graphics/WindowBackend.class", "wurm/graphics/WindowInput.class", "wurm/graphics/WindowProbe.class", "wurm/graphics/OffscreenSupport.class", "wurm/graphics/ShaderQueries.class", "wurm/graphics/CapabilityChecks.class"):
             assert int.from_bytes(window.read(name)[6:8], "big") == 61
         assert not any(n.startswith(("com/wurmonline/", "SteamJni/")) for n in window.namelist())
-print("Verified maintained runtime, notices, native runner, Java 17 helper classes and exact POC artifact.")
+print(f"Verified {'diagnostics' if args.diagnostics else 'normal'} APK: maintained runtime, notices, native runner, Java 17 helper classes and exact POC artifact.")
+if info["pageAlignment"] < pages.PAGE: print("Java runtime supports 4 KB memory pages only.")

@@ -11,12 +11,17 @@ class ClientNativeHeapTest {
         try {
             for (stage in listOf("inventory", "compat", "prepare-graphics", "input", "memory-g1", "memory-serial", "server"))
                 assertTrue(ClientNativeHeap.environment(stage, root).isEmpty())
+            // The normal build packages no sanitizer: nothing is preloaded and nothing is reported missing.
+            assertFalse(ClientNativeHeap.packaged(root))
+            for (stage in listOf("entry", "window", "render")) assertTrue(ClientNativeHeap.environment(stage, root).isEmpty())
+            File(root, ClientNativeHeap.runtime).writeText("fixture")
             try {
                 ClientNativeHeap.environment("entry", root)
-                fail("Missing runtime should reject startup")
+                fail("An incomplete diagnostics build should reject startup")
             } catch (_: IllegalStateException) {}
-            File(root, ClientNativeHeap.runtime).writeText("fixture")
             File(root, ClientNativeHeap.cxx).writeText("fixture")
+            for (stage in listOf("inventory", "compat", "prepare-graphics", "input", "memory-g1", "memory-serial", "server"))
+                assertTrue(ClientNativeHeap.environment(stage, root).isEmpty())
             for (stage in listOf("entry", "window", "render", "native-heap")) {
                 val env = ClientNativeHeap.environment(stage, root)
                 assertEquals(File(root, ClientNativeHeap.runtime).absolutePath + ":" +

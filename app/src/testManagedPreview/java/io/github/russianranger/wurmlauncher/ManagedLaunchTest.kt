@@ -47,10 +47,13 @@ class ManagedLaunchTest {
         assertFalse(preflight[preflight.indexOf("-cp")+1].contains("modlauncher"))
     }
     @Test fun storageAuditStillInvokesOnlyReadOnlyAudit() {
-        val args = config.auditArguments(native, home, tmp, runtime, helper, File("/audit"), false)
+        val args = config.auditArguments(native, home, tmp, runtime, helper, File("/audit"), ServerTask.CHECK)
         assertEquals(listOf("persistence.StorageAudit", runtime.path, "/audit", "Adventure", "check"), args.takeLast(5))
         assertFalse(args.contains("server.ServerPreflight"))
         assertFalse(args.any { it.startsWith("-Dwurm.server.") || it == "-Dwurm.probe.network=true" })
+        for ((task, mode) in listOf(ServerTask.BASELINE to "baseline", ServerTask.KEEP_WORLD to "recover"))
+            assertEquals(args.dropLast(1) + mode, config.auditArguments(native, home, tmp, runtime, helper, File("/audit"), task))
+        assertThrows(IllegalArgumentException::class.java) { config.auditArguments(native, home, tmp, runtime, helper, File("/audit"), ServerTask.RUN) }
     }
     @Test fun previousDesktopResourceDirectoryKeepsItsOwnRoot() {
         val root=java.nio.file.Files.createTempDirectory("wurm-dist-fixture").toFile()

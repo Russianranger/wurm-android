@@ -1,8 +1,98 @@
 # Wurm Android handoff
 
-Updated: 2026-09-18. Keep this file current when investigating, changing, or releasing the app. Start here when continuing in a new chat; then read the linked release/review documents and current source. Do not rely on a previous chat being available.
+Updated: 2026-12-23. Keep this file current when investigating, changing, or releasing the app. Start here when continuing in a new chat; then read the linked release/review documents and current source. Do not rely on a previous chat being available.
 
-## Current work — 0.10.53 allocation pauses and client-work stalls
+## Current work — 0.11.0 permanent app and data safety
+
+The user asked for fixes to the repository review: crash recovery, one permanent app and
+key, frame writes to storage, force stop, the remaining ways to lose world data, the Serial
+collector, ASan in the released app, 16 KB memory pages, and updating or removing mods.
+Version 0.11.0/code 68. See the [release notes and migration](RELEASE_0_11_0.md) and the
+[signing guide](SIGNING.md). **Built and tested by Android CI in pull request 1. Not published
+or run on a device yet.**
+
+Rules for every release from now on:
+
+- `version.properties` is the only place for version, tag, title and notes file. Gradle, the
+  app and the workflow read it. `versionCode` must always rise.
+- Never change `releaseApplicationId` (`…wurmlauncher.app`) or `signing/certificate.sha256`
+  after the first release. `scripts/check-release.py --history` compares both with all tags.
+- **Updates now install over existing data.** Anything unpacked into private storage must be
+  refreshed or versioned. Imported servers hold their own copies of both SQLite JARs and
+  `wurm-arm64-poc.jar`, so a release that changes those pins must also migrate the copies.
+- The user holds the key as `wurm-signing-key.zip`, created on 2026-12-23 at their request.
+  Builds get it only from two repository secrets. Never commit it or ask for it.
+- Build images are pinned: `ubuntu-24.04` for the app, because CMake 4 on Ubuntu 26.04 refuses
+  the bundled OpenAL, and `ubuntu-22.04` for the Java runtime. GitHub removes 22.04 on
+  2027-04-17, with interruptions from 2027-03-23, so move `runtime.yml` before building another
+  runtime after that.
+
+What changed:
+
+- **World recovery** (`ManagedWorkspace.kt`, `ManagedServerController.kt`, `StorageAudit.java`):
+  "Check & keep current world" compares file sizes with the last checkpoint and lets SQLite
+  recover and check disposable copies. The older read-only audit can't do this: it fails with
+  SQLITE_READONLY_ROLLBACK on databases that would recover. Checkpoints are
+  `checkpoint-NNNNNN-<UTC>-confirmed|kept.zip`; three are kept, plus the newest confirmed one.
+  Importing a server ZIP again is allowed and saves a checkpoint first.
+- **Durable files** (`DurableFiles.kt`): new trees and pointers are synced before they are
+  selected. An empty or lost pointer is repaired when only one world can be meant, also before a
+  complete backup. Otherwise the app refuses instead of guessing or deleting.
+- **Login database** (`AndroidWorldSettingsDatabase.kt`): Android's default handler deletes a
+  database it finds corrupt. Ours never does.
+- **Force stop** (`ChildProcess.kt`): `destroyForcibly()` sends SIGTERM on Android 13. The app
+  now sends SIGKILL to its own child after checking the parent PID. A client that ignores a
+  normal stop is killed after 8 seconds.
+- **Frames** (`FrameFile.java`, `FrameFiles.kt`): three rotating names. The writer removes the
+  oldest before it is written back, so almost nothing reaches storage.
+- **Client collector** (`ClientJvmPolicy.kt`, `ClientWorldGc.java`): G1 with a 50 ms goal is the
+  default. The game's periodic `System.gc()` runs concurrently on a background thread.
+  Diagnostics → "Smooth memory cleanup" off restores the exact 0.10.53 Serial settings.
+- **Two builds from the same sources**: `managedPreview` (the app, no ASan, not debuggable) and
+  `managedDiagnostics` (ASan, debuggable, same ID and key). `run-as` needs the second one.
+- **16 KB pages** (`scripts/check-elf-pages.py`): enforced for every library built here. The
+  pinned Java runtime is still 4 KB; `runtime-build/` now builds a 16 KB one.
+- **Mods** (`ModStore.kt`): update keeps settings and saved files, remove deletes one mod, and
+  only enabled mods are checked before a start.
+- **Bundled runtime** (`ProbeRuntime.kt`): unpacks itself again when damaged and removes the
+  copies of older versions.
+
+Host evidence, no device claims:
+
+- Full host suite: 231 tests, 24 skipped for missing private fixtures, no failures. Kotlin tests:
+  159 for the app against API 33 and 34 signatures, 22 for the JVM probe. 29 deliberately
+  introduced bugs in recovery, mods, frames and process handling are all caught.
+- Android CI run 51492918584 passed: compile, unit tests, lint, both native variants, GLES
+  readback and all packaging checks for both APKs. Pull request builds also rehearse the
+  permanent release build and its signing with a throwaway key.
+- The publishing job's own shell steps were rehearsed locally with real signing.
+- Frames at 720p/60 with two real processes on ext4 and Android-like write-back settings:
+  221 MB/s before, 4 KB/s after; publish time 1.26 → 0.84 ms; 900 of 900 frames shown, none
+  torn. The device's f2fs was not available.
+- Collector simulation on Java 17 with about 420 MB live data: worst pause 250–400 ms with
+  Serial, 23–30 ms with G1. The periodic cleanup frame: 335–392 ms → 5–7 ms.
+- Recovery was exercised with a SIGKILLed SQLite writer: committed rows kept, injected damage
+  named and refused. A complete backup made by the 0.10.53 classes restores in this version.
+- Signing was tested with generated keys on the 0.10.53 APK contents, including wrong key,
+  password and fingerprint. `create-signing-key.ps1` ran on PowerShell 7.4 and passes
+  Microsoft's compatibility check for 5.1, but was not run on Windows.
+
+Next, in this order:
+
+1. The user adds the two repository secrets from `wurm-signing-key.zip`
+   ([steps](SIGNING.md)). The fingerprint is already committed. Until the secrets exist, the
+   publishing job stops with a clear message.
+2. Follow the Actions run; it also builds the diagnostics APK. Verify the downloaded release
+   as usual and record it here.
+3. Device checks from the release notes. Then compare G1 with Serial, and the normal with the
+   diagnostics build, on the Thor.
+4. `runtime.yml` builds and publishes `runtime-17.0.20-android-2` when these changes reach
+   `mod-launcher-test` (about 12 minutes). A test build of the same recipe passed in run
+   51491024928: all 33 native files are safe for 16 KB pages. Then replace
+   `runtime-build/runtime.json` with the file attached to that release, as a separate version,
+   and check it on the Thor before relying on it.
+
+## Previous release — 0.10.53 allocation pauses and client-work stalls
 
 User authorized the next allocation/stall target after the successful pipeline
 recording. Implementation is on `mod-launcher-test`, version 0.10.53/code 67,
@@ -1457,7 +1547,7 @@ The latest client header is 0.10.32 and reports a normal entry exit code 0, with
 - Imported, user-owned Wurm runtime JARs/worlds stay private. Never commit them or game assets. The public repo contains original compatibility code and source-backed probes.
 - Packaged OpenJDK 17, LWJGL/Pojav/GL4ES bridge, OpenAL; game renders to a raw RGBA frame file read by Android. Fullscreen 1280 x 720, collapsible gear controls and opacity are implemented.
 - Keep downstream GL4ES fixes and compatibility limits. Unsupported occlusion queries are disabled; enabling them previously caused disappearing nearby objects.
-- Client uses Serial GC; server uses G1. Do not silently switch collectors, remove ASan, globally disable explicit GC, or alter working runtime/import behavior during UI work.
+- Client and server use G1 since 0.11.0; the client's Serial settings stay selectable. ASan is in the diagnostics APK only, built from the same sources. Do not silently switch collectors, drop the diagnostics build, globally disable explicit GC, or alter working runtime/import behavior during UI work.
 - Scope is software reliability, performance and usability. The user explicitly excludes offensive-security/authentication-bypass research.
 
 ## Key source locations
@@ -1468,7 +1558,8 @@ The latest client header is 0.10.32 and reports a normal entry exit code 0, with
 - `GraphicsTestActivity.kt`, `GameFrameView.kt`, `GraphicsFrame.kt`: fullscreen gear panel, frame consumption, pointer and input.
 - `graphics-compat/`, `scripts/patch-gl4es.py`: graphics compatibility and checked downstream source fixes.
 - `RuntimeMeasurements.java`, `AppMemoryMeasurements.kt`, `RuntimeObservationLog.kt`, `ServerProbeSchedule.kt`: periodic observations and throttled probes.
-- `.github/workflows/android.yml`, `scripts/verify-managed-apk.py`: build/release gates.
+- `.github/workflows/android.yml`, `version.properties`, `scripts/verify-managed-apk.py`, `scripts/check-release.py`, `scripts/sign-release.py`: build/release gates.
+- `ManagedWorkspace.kt`, `DurableFiles.kt`, `StorageAudit.java`: worlds, checkpoints and recovery. Change these only with their tests.
 - [Latest baseline review](DARK_THEME_AND_RUNTIME_REVIEW.md), [release history](RELEASE_GRAPHICS_PREVIEW.md).
 
 ## Important previous fixes
@@ -1497,7 +1588,7 @@ The latest client header is 0.10.32 and reports a normal entry exit code 0, with
 
 1. Check branch/worktree and remote head; preserve unrelated work. No owned-repo AGENTS.md was present at baseline.
 2. Read current release workflow and test scripts. Run relevant host/Kotlin regressions; CI supplies the Android SDK and full native fixtures.
-3. Bump version/code/suffix, report labels, workflow tag/title/instructions and release documentation consistently. Releases use distinct application suffixes: importing the existing exported working runtime may be needed in a new variant. Preserve backups.
+3. Update `version.properties` and write the notes file it names. Releases install over the existing app: never change the application ID or certificate, and check that data from the previous release still works.
 4. Commit only original source/docs. GitHub plugin Git-tree/commit/ref tools can publish text changes when shell push is unavailable; compare the returned tree SHA with local `git write-tree` and update **mod-launcher-test** without force. Do not modify or merge main without a later user instruction.
 5. Follow the exact commit's `Wurm Server APK` Actions run through all jobs. Download the release APK and checksum; verify version, package, signatures, expected native/runtime assets and source identity. Do not call an untested device fix confirmed.
 6. Update this handoff with findings, implementation decisions, release link and remaining device checks. Give the user the APK and a short focused checklist.

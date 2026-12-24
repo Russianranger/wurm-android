@@ -2,6 +2,7 @@ package io.github.russianranger.wurmlauncher
 
 import java.io.Closeable
 import java.io.File
+import java.io.FileNotFoundException
 
 /** At most two payloads. A reader owns a lease until the UI has copied or discarded it.
  * Neither ImageView nor Bitmap retains the leased arrays. Do not retain a frame after close.
@@ -39,6 +40,11 @@ class FrameBuffers : Closeable {
         check(slot.busy)
         slot.busy = false
         if (closed) slot.clear()
+    }
+    fun readNewer(frames: FrameFiles, afterSequence: Int): Lease? {
+        val file = frames.newest(afterSequence) ?: return null
+        // Its name may be reused before it is opened here; the next poll finds the newer frame.
+        return try { readNewer(file, afterSequence) } catch (_: FileNotFoundException) { null }
     }
     fun readNewer(file: File, afterSequence: Int): Lease? {
         val slot = acquire()

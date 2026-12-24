@@ -58,7 +58,7 @@ class AppBackupTest {
         assertEquals("bind $name",File(client.current()!!.root,"PlayerFiles/Thor/keybindings.txt").readText())
         assertEquals("player=$name",File(client.home,"user/PlayerFiles/Thor/settings.txt").readText())
         assertEquals("live=$name",File(client.current()!!.root,"mods/livemap/data.txt").readText())
-        assertTrue(server.checkpoint.isFile)
+        assertTrue(server.checkpoints().first().file.isFile)
     }
     @Test fun completeRoundTripPreservesBothWorldCopiesModsBindingsUserAndPreferences() {
         val source=installation("source"); val target=installation("target")
@@ -70,6 +70,50 @@ class AppBackupTest {
         assertEquals("source",File(original,"Adventure/sqlite/items.db").readText())
         assertFalse(File(target,"backup-restore").exists())
         assertEquals(650f,ControllerProfile.load(File(target,"controller.properties")).mouseSpeed,0f)
+    }
+    @Test fun backupKeepsTheLatestCheckpointTheLastConfirmedOneAndTheRecoveryState() {
+        val source=installation("source"); val server=ManagedWorkspace(File(source,"managed-preview"))
+        repeat(3) { // Three interrupted sessions in a row, each kept by the player.
+            server.sessionStarting(); server.keepCurrentWorld(); server.saveCheckpoint {}
+        }
+        server.sessionStarting()
+        val expected=server.backupCheckpoints().map { it.file.name }
+        assertEquals(listOf(4,1),server.backupCheckpoints().map { it.sequence })
+        val bytes=archive(source,Prefs("prefs:source"))
+        assertEquals(expected.toSet(),entries(bytes).keys.filter { "checkpoint-" in it }.map { it.substringAfterLast('/') }.toSet())
+        val target=temp.newFolder("target"); AppBackup(target).restore(bytes.inputStream(),Prefs("prefs:target")) {}
+        val restored=ManagedWorkspace(File(target,"managed-preview"))
+        assertEquals(listOf(true,false),listOf(1,4).map { n -> restored.checkpoints().single { it.sequence==n }.confirmed })
+        assertTrue(restored.recoveryRequired.exists()); assertTrue(restored.unconfirmed.exists())
+    }
+    @Test fun lostPointersNeverProduceABackupWithoutTheWorldOrGameFiles() {
+        for((i,lost) in listOf("managed-preview/working","managed-preview/original/current","managed-client/current").withIndex()) {
+            val source=installation("source$i"); assertTrue(File(source,lost).delete())
+            val target=temp.newFolder("target$i"); AppBackup(target).restore(archive(source,Prefs("prefs:source")).inputStream(),Prefs("prefs:target")) {}
+            assertWorld(target,"source$i")
+        }
+        // Several copies and nothing that says which one is the world: refuse instead of guessing.
+        val source=installation("ambiguous"); val home=File(source,"managed-preview")
+        file(home,"work-11111111-1111-1111-1111-111111111111/Adventure/sqlite/items.db","maybe"); File(home,"working").delete()
+        assertTrue(runCatching { archive(source,Prefs("prefs:source")) }.isFailure)
+    }
+    /** The last app that installs beside this one wrote before-start.zip and unsynced pointers. */
+    @Test fun completeBackupFromTheSeparatePreviewAppsStillMigrates() {
+        val source=installation("source"); val server=ManagedWorkspace(File(source,"managed-preview"))
+        server.checkpoints().single().file.renameTo(File(server.home,"before-start.zip"))
+        val bytes=archive(source,Prefs("prefs:source"))
+        assertTrue("data/managed-preview/before-start.zip" in entries(bytes))
+        val target=temp.newFolder("target"); AppBackup(target).restore(bytes.inputStream(),Prefs("prefs:target")) {}
+        assertWorld(target,"source")
+        val migrated=ManagedWorkspace(File(target,"managed-preview"))
+        migrated.exclusive {
+            assertEquals(listOf(0),migrated.checkpoints().map { it.sequence })
+            File(migrated.working(),"Adventure/sqlite/items.db").writeText("played on")
+            migrated.saveCheckpoint {}
+            assertEquals(listOf(1,0),migrated.checkpoints().map { it.sequence })
+            migrated.restoreCheckpoint(poc,migrated.checkpoints().last()) {}
+            assertEquals("source",File(migrated.working(),"Adventure/sqlite/items.db").readText())
+        }
     }
     @Test fun corruptTruncatedUnknownAndOversizedArchivesLeaveCurrentInstallationUntouched() {
         val source=installation("source"); val target=installation("target"); val prefs=Prefs("prefs:target")

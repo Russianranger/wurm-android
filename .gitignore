@@ -16,3 +16,7 @@ runtime/
 *.log
 __pycache__/
 *.pyc
+# Private signing files, in case someone creates them here.
+wurm-signing-key*/
+*.p12
+WURM_SIGNING_*.txt

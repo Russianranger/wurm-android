@@ -52,7 +52,8 @@ object ClientSession {
     fun store(context: Context) = ClientStore(File(context.filesDir, "managed-client"))
     fun profileFile(context: Context) = File(context.filesDir, "controller.properties")
     fun nativeDrawTrace(context: Context) = File(context.filesDir, "client-native-draw.bin")
-    fun graphicsFrame(context: Context) = File(context.filesDir, "client-graphics-frame.bin")
+    private fun graphicsFrame(context: Context) = File(context.filesDir, "client-graphics-frame.bin")
+    fun graphicsFrames(context: Context) = FrameFiles(graphicsFrame(context))
     fun keybindReport(context: Context) = File(context.filesDir, "client-keybindings.properties")
     @Synchronized fun log(message: String) {
         if (message.startsWith("[mods] ")) modReady.find(message)?.let { loadedMods=loadedMods+it.groupValues[1] }
@@ -75,16 +76,18 @@ object ClientSession {
     fun report(context: Context, includeServer: Boolean = true): String {
         initialize(context)
         val installed = runCatching { store(context).current() }.getOrNull()
-        return "Wurm client milestone 0.10.53\nAndroid ${android.os.Build.VERSION.RELEASE}; API ${android.os.Build.VERSION.SDK_INT}\n" +
+        val settings = context.getSharedPreferences("client-settings", Context.MODE_PRIVATE)
+        return "Wurm client ${AppVersion.name(context)}\nPackage: ${context.packageName}\nAndroid ${android.os.Build.VERSION.RELEASE}; API ${android.os.Build.VERSION.SDK_INT}; page size ${android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE)}\n" +
             "Status: ${state.phase} — ${state.detail}\nDefault target: 127.0.0.1:3724\n" +
-            "Gate status: 0.10.51 device recordings verify reduced inventory allocation and background frame delivery. This build adds optional pipelined GPU readback, off by default, with one frame of display delay. Host pixel/lifecycle checks pass; Adreno performance and gameplay still need qualification.\n\n" +
+            "Native code: ${if (AppVersion.diagnostics(context)) "AddressSanitizer diagnostics build; slower, stops at the first memory error" else "normal build"}\n" +
+            "Collector for the next client start: ${ClientJvmPolicy.collector("entry", settings.getBoolean(ClientJvmPolicy.PREFERENCE, true))}\n\n" +
             "Viewer preferences: fullscreen=${context.getSharedPreferences("client-settings", Context.MODE_PRIVATE).getBoolean("viewer-fullscreen",true)} panelOpacity=${context.getSharedPreferences("client-settings", Context.MODE_PRIVATE).getInt("overlay-opacity",85)}%\n" +
             (installed?.inventory ?: "No accepted client import.\n") + "\nController profile:\n" +
             profileFile(context).takeIf { it.isFile }?.readText().orEmpty() + "\nGraphics runtime:\n" +
             runCatching { context.assets.open("client-graphics.json").bufferedReader().use { it.readText() } }.getOrElse { "Unavailable: ${it.message}" } +
             "\nNative draw after client exit:\n" + (if (state.busy) "Client active; read after it stops."
                 else runCatching { NativeDrawTrace.read(nativeDrawTrace(context)) }.getOrElse { "Unavailable: ${it.message}" }) +
-            "\nLast graphics frame:\n" + runCatching { graphicsFrame(context).takeIf { it.isFile }?.let {
+            "\nLast graphics frame:\n" + runCatching { graphicsFrames(context).newest()?.let {
                 val frame = GraphicsFrame.read(it)
                 "sequence=${frame.sequence} size=${frame.width}x${frame.height} pointer=${frame.pointer} sha256=${ProbeInputs.sha256(it)}; retained frame, not a new run\n"
             } ?: "No frame\n" }.getOrElse { "Frame invalid: ${it.message}\n" } +
@@ -137,6 +140,9 @@ object ClientSession {
                         RandomAccessFile(File(store.home, "process.lock"), "rw").channel.use { probe ->
                             (probe.tryLock() ?: error("Previous client process is still exiting; retry shortly")).release()
                         }
+                        store.repairPointer()
+                        // Sessions whose app was killed before it could clean up.
+                        store.home.listFiles().orEmpty().filter { it.isDirectory && it.name.matches(Regex("session-[a-f0-9-]{36}")) }.forEach { it.deleteRecursively() }
                         if (mode == "import") {
                             requireNotNull(context.contentResolver.openInputStream(requireNotNull(uri))).use {
                                 val installed = store.importZip(it) { message -> status("Importing", message) }
@@ -159,13 +165,15 @@ object ClientSession {
         }, "wurm-client-owner").apply { start() }
         return true
     }
-    fun stop() { cancelled = true; child?.destroy(); worker?.interrupt() }
+    fun stop() {
+        cancelled = true
+        if (state.busy) status("Stopping", "Closing the client.")
+        child?.destroy(); worker?.interrupt()
+    }
     private fun reapChild() {
         child?.let { process ->
-            if (process.isAlive) process.destroyForcibly()
-            var exited = false
-            while (!exited) { try { process.waitFor(); exited = true } catch (_: InterruptedException) { } }
-            log("[client] OWNED_CHILD_REAPED code=${process.exitValue()} cancelled=$cancelled")
+            // The client gets time for its own shutdown; a hung one is then ended for certain.
+            if (ChildProcess.end(process, CLIENT_GRACE_MS, ::log)) log("[client] OWNED_CHILD_REAPED code=${process.exitValue()} cancelled=$cancelled")
         }
         child = null; inputReady = false
         memoryRecordingAvailable=false; memoryRecording=false
@@ -184,6 +192,7 @@ object ClientSession {
     private fun reachable() = runCatching { Socket().use { it.connect(InetSocketAddress("127.0.0.1", 3724), 300) }; true }.getOrDefault(false)
     private fun runNativeHeap(context: Context, store: ClientStore) {
         val native = File(context.applicationInfo.nativeLibraryDir)
+        check(ClientNativeHeap.packaged(native)) { "This test needs the diagnostics APK." }
         val evidence = ClientCrashEvidence(android.os.Process.myUid(), System.currentTimeMillis())
         status("Native memory startup test", "Checking allocator and thread startup; no imports, server, Java or graphics needed.")
         val process = ProcessBuilder(File(native, "libwurmjvm_runner.so").absolutePath, "--wurm-heap-probe")
@@ -206,9 +215,9 @@ object ClientSession {
         var timedOut = false
         while (!process.waitFor(100, TimeUnit.MILLISECONDS)) {
             checkCancelled()
-            if (System.nanoTime() >= deadline) { timedOut = true; process.destroyForcibly(); break }
+            if (System.nanoTime() >= deadline) { timedOut = true; ChildProcess.end(process, 0, ::log); break }
         }
-        process.waitFor(); reader.join(3000)
+        reader.join(3000)
         val exit = process.exitValue()
         child = null
         log("[native-heap] STARTUP_PROBE_EXIT code=$exit verified=${passed.get()} timeout=$timedOut")
@@ -226,6 +235,7 @@ object ClientSession {
         val skipPeriodicGc = context.getSharedPreferences("client-settings", Context.MODE_PRIVATE).getBoolean("skip-periodic-gc", false)
         val reuseTextBuffers = context.getSharedPreferences("client-settings", Context.MODE_PRIVATE).getBoolean("reuse-text-buffers", true)
         val reuseClipSnapshots = context.getSharedPreferences("client-settings", Context.MODE_PRIVATE).getBoolean("reuse-clip-snapshots", true)
+        val smoothGc = context.getSharedPreferences("client-settings", Context.MODE_PRIVATE).getBoolean(ClientJvmPolicy.PREFERENCE, true)
         val jobProfiling = context.getSharedPreferences("client-settings", Context.MODE_PRIVATE).getBoolean("job-profiling", false)
         log("[diagnostics] ${Instant.now()} CLIENT_LOG_MODE ${if (verbose) "verbose" else "normal"}; errors, compile/link breadcrumbs, native crash capture and periodic measurements retained")
         val installed = if (mode in listOf("input", "render", "window", "memory")) null else requireNotNull(store.current()) { "Import the complete client ZIP first" }
@@ -234,8 +244,7 @@ object ClientSession {
         }
         if (mode !in listOf("input", "memory")) {
             graphicsNotice = ""
-            graphicsFrame(context).delete()
-            File(graphicsFrame(context).path + ".pending").delete()
+            graphicsFrames(context).clear()
             frameEpoch++ // Publish the new epoch only after removing the preceding session's frame.
         }
         val serverWatch = ClientServerWatch()
@@ -312,7 +321,7 @@ object ClientSession {
                     else -> cp
                 }
                 log("[client] CLASSPATH stage=$stage ${stageCp.joinToString(":")}")
-                val args = listOf(File(native, "libwurmjvm_runner.so").absolutePath, "-Xms32m", if (mode == "memory") "-Xmx256m" else "-Xmx1024m") + ClientJvmPolicy.arguments(stage) + listOf(
+                val args = listOf(File(native, "libwurmjvm_runner.so").absolutePath) + ClientJvmPolicy.arguments(stage, smoothGc) + listOf(
                     // The packaged JRE is built --enable-headless-only=yes. AWT X11 is unavailable;
                     // native LWJGL window creation is still attempted independently below.
                     "-Djava.home=$home", "-Djava.io.tmpdir=$tmp", "-Duser.home=$user", "-Djava.awt.headless=true",
@@ -355,7 +364,8 @@ object ClientSession {
                     environment().putAll(ClientNativeHeap.environment(stage, native))
                     environment()["WURM_WORLD_LOCK"] = File(store.home, "process.lock").absolutePath
                     if (stage == "render" || window) {
-                        log("[native-heap] ASAN_REQUESTED stage=$stage; slower diagnostic; symbols resolved against this release; ${ClientNativeHeap.options}")
+                        log(if (ClientNativeHeap.packaged(native)) "[native-heap] ASAN_REQUESTED stage=$stage; slower diagnostic; symbols resolved against this release; ${ClientNativeHeap.options}"
+                            else "[native-heap] STANDARD_ALLOCATOR stage=$stage; normal build without memory instrumentation")
                         environment()["LIBGL_ES"] = "2"; environment()["LIBGL_GL"] = "21"
                         environment()["LIBGL_GLES"] = "libGLESv2.so"; environment()["LIBGL_EGL"] = "libEGL.so"
                         environment()["LIBGL_NOPSA"] = "1"
@@ -429,10 +439,10 @@ object ClientSession {
                     if (connectionState.timedOut(stage, System.nanoTime() - stageStarted)) {
                         timedOut = true; if (stage == "entry") entryTimedOut = true
                         log("[client] STAGE_TIMEOUT $stage; startup budget exhausted; terminating only client child")
-                        process.destroyForcibly(); break
+                        ChildProcess.end(process, CLIENT_GRACE_MS, ::log); break
                     }
                 }
-                process.waitFor(); reader.join(3000); writer?.join(1000)
+                reader.join(3000); writer?.join(1000)
                 results[stage] = if (process.exitValue() == 0 &&
                     ((stage in listOf("render", "window") && !graphicsPassed.get()) ||
                      (mode == "memory" && !memoryPassed.get()))) 42 else process.exitValue()
@@ -444,6 +454,8 @@ object ClientSession {
                     log("[client-crash] EXIT_SUMMARY stage=$stage $reason")
                     log("[client-crash] " + runCatching { NativeDrawTrace.read(nativeDrawTrace(context)) }
                         .getOrElse { "NATIVE_DRAW_UNAVAILABLE ${it.message}" })
+                    if (!timedOut && stage == "entry" && smoothGc && process.exitValue() in 128..159)
+                        log("[client-crash] HINT if this repeats, turn off Smooth memory cleanup in Diagnostics to rule out the G1 collector")
                     if (!timedOut && process.exitValue() in 128..159) {
                         status("Collecting crash details", "Client stage $stage exited ${process.exitValue()}; reading available Android evidence")
                         ClientCrashCapture.collect(context, evidence, ::log)
@@ -470,4 +482,5 @@ object ClientSession {
             session.deleteRecursively()
         }
     }
+    private const val CLIENT_GRACE_MS = 8_000L
 }

@@ -92,6 +92,50 @@ class FrameBuffersTest {
         }
         assertEquals(2L,pool.stats().allocations)
     }
+    /** What FrameFile.RawWriter does for each window frame. */
+    private fun publish(base: File, sequence: Int) {
+        val pending=File(base.path+".pending"); val name=File(base.path+".${sequence%FrameFiles.ROTATION}")
+        write(pending,sequence,red=sequence and 127); name.delete(); assertTrue(pending.renameTo(name))
+    }
+    private fun checkRotation(action: (FrameBuffers, FrameFiles, File) -> Unit) {
+        val folder=Files.createTempDirectory("rotated-frames").toFile()
+        try { val base=File(folder,"frame.bin"); FrameBuffers().use { action(it,FrameFiles(base),base) } } finally { folder.deleteRecursively() }
+    }
+    @Test fun newestRotatedFrameIsShownOnceAndSkippedFramesAreNeverShownLate() = checkRotation { pool,frames,base ->
+        assertFalse(frames.exists()); assertNull(pool.readNewer(frames,0))
+        publish(base,1); assertTrue(frames.exists())
+        pool.readNewer(frames,0)!!.use { assertEquals(1,it.frame.sequence) }
+        assertNull(pool.readNewer(frames,1))
+        for (sequence in 2..12) publish(base,sequence)
+        pool.readNewer(frames,1)!!.use { assertEquals(12,it.frame.sequence); assertEquals(12,it.frame.rawRgba!![0].toInt()) }
+        assertNull(pool.readNewer(frames,12))
+        // The moment between removing the oldest name and publishing its replacement.
+        File(base.path+".${13%FrameFiles.ROTATION}").delete()
+        assertNull(pool.readNewer(frames,12)); assertEquals(12,GraphicsFrame.read(frames.newest()!!).sequence)
+        publish(base,13); pool.readNewer(frames,12)!!.use { assertEquals(13,it.frame.sequence) }
+        assertEquals(0,pool.stats().leased)
+    }
+    @Test fun readerThatFallsBehindStillGetsCompleteFramesInOrder() = checkRotation { pool,frames,base ->
+        val total=400; val shown=mutableListOf<Int>()
+        val writer=Thread { for (sequence in 1..total) publish(base,sequence) }.apply { start() }
+        val deadline=System.nanoTime()+30_000_000_000L
+        while (shown.lastOrNull()!=total) {
+            assertTrue("The last frame never arrived; shown ${shown.takeLast(3)}",System.nanoTime()<deadline)
+            pool.readNewer(frames,shown.lastOrNull() ?: 0)?.use { lease ->
+                val frame=lease.frame
+                assertEquals("pixels belong to this frame",(frame.sequence and 127).toByte(),frame.rawRgba!![0])
+                shown.add(frame.sequence)
+            }
+        }
+        writer.join(); assertEquals(shown.sorted().distinct(),shown)
+    }
+    @Test fun diagnosticSingleFrameAndDamagedFilesKeepTheirErrorsVisible() = checkRotation { pool,frames,base ->
+        write(base,5); pool.readNewer(frames,4)!!.use { assertEquals(5,it.frame.sequence) }
+        base.writeBytes(byteArrayOf(1,2)); assertTrue(runCatching { pool.readNewer(frames,0) }.isFailure)
+        publish(base,1); pool.readNewer(frames,0)!!.use { assertEquals(1,it.frame.sequence) }
+        File(base.path+".pending").writeText("left by a killed child")
+        frames.clear(); assertFalse(frames.exists()); assertEquals(0,base.parentFile!!.list()!!.size)
+    }
     @Test fun activityDestructionAndDiscardedOrFailedUiCopyReleaseStorage() = checkFrames { pool,file ->
         write(file,1)
         val lease=pool.readNewer(file,0)!!

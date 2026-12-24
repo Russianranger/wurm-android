@@ -34,7 +34,7 @@ class BackupActivity : Activity() {
             if(BackupStatus.busy) Toast.makeText(this,"Wait for the operation or cancel it first.",Toast.LENGTH_SHORT).show()
             else returnToLauncher()
         }
-        LauncherUi.label(page,"Older previews: import your stopped working server export on Server, then your client ZIP on Client. A full backup from an older app is available only if that version includes this feature. Keep the older app installed until migration is verified.")
+        LauncherUi.label(page,"Updates install over this app and keep everything in it. Uninstalling it deletes its worlds, so export a complete backup first.\n\nMoving from 0.10.53 or older, which are separate apps: stop the game and server there, export a complete backup, and restore it here. Keep the older app until you have seen your world running in this one. If the older app has no complete backup, export its stopped working server and import that on Server, then your client ZIP on Client.")
     }
     private fun returnToLauncher() {
         val next=if(BackupStatus.restored) Intent(this,ManagedActivity::class.java)

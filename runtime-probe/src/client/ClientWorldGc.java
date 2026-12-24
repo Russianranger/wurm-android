@@ -13,12 +13,20 @@ public final class ClientWorldGc {
         byte[] restored=ClientGraphicsPatch.redirect(changed,ClientGraphicsPatch.sha(changed),"client/ClientWorldGc","java/lang/System");
         if(!ClientGraphicsPatch.sha(restored).equals(ORIGINAL)) throw new IOException("WORLD_GC_PATCH_INTEGRITY_FAILED");
     }
+    private static final java.util.concurrent.atomic.AtomicBoolean COLLECTING=new java.util.concurrent.atomic.AtomicBoolean();
     public static void reportPolicy() {
-        System.out.println("[client-gc] "+java.time.Instant.now()+" WORLD_GC_POLICY skipPeriodic="+Boolean.getBoolean("wurm.client.skipPeriodicGc")+"; allocation/direct-memory pressure, other callers and shutdown GC retained");
+        System.out.println("[client-gc] "+java.time.Instant.now()+" WORLD_GC_POLICY skipPeriodic="+Boolean.getBoolean("wurm.client.skipPeriodicGc")+" background="+Boolean.getBoolean("wurm.client.backgroundWorldGc")+"; allocation/direct-memory pressure, other callers and shutdown GC retained");
     }
     public static void gc() {
-        boolean skip=Boolean.getBoolean("wurm.client.skipPeriodicGc");
-        System.out.println("[client-gc] "+java.time.Instant.now()+" WORLD_GC_REQUEST action="+(skip?"skipped":"collect")+" caller=World.tick");
-        if(!skip) System.gc();
+        boolean skip=Boolean.getBoolean("wurm.client.skipPeriodicGc"),background=Boolean.getBoolean("wurm.client.backgroundWorldGc");
+        String action=skip?"skipped":!background?"collect":COLLECTING.compareAndSet(false,true)?"background":"already-running";
+        System.out.println("[client-gc] "+java.time.Instant.now()+" WORLD_GC_REQUEST action="+action+" caller=World.tick");
+        if(action.equals("collect")) System.gc();
+        if(!action.equals("background")) return;
+        // Even a concurrent System.gc() blocks its caller until the whole cycle ends, and this
+        // caller is the game loop. The pauses stay short; only the waiting moves elsewhere.
+        Thread thread=new Thread(()->{try{System.gc();}finally{COLLECTING.set(false);}},"wurm-client-gc");
+        thread.setDaemon(true);
+        try{thread.start();}catch(OutOfMemoryError noThread){COLLECTING.set(false);System.gc();}
     }
 }

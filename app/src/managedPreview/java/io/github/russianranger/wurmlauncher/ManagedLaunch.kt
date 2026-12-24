@@ -35,9 +35,15 @@ data class ManagedLaunch(val world: String, val heapMiB: Int = 4096, val port: I
             if (preflight) tmp.parentFile!!.absolutePath else world) + if (preflight) listOf(runtime.absolutePath,world) else emptyList()
     }
 
-    fun auditArguments(native: File, home: File, tmp: File, runtime: File, helper: File, store: File, capture: Boolean): List<String> {
+    fun auditArguments(native: File, home: File, tmp: File, runtime: File, helper: File, store: File, task: ServerTask): List<String> {
+        val mode = when (task) {
+            ServerTask.BASELINE -> "baseline"
+            ServerTask.CHECK -> "check"
+            ServerTask.KEEP_WORLD -> "recover"
+            ServerTask.RUN -> throw IllegalArgumentException("Not a storage check")
+        }
         val probe = arguments(native, home, tmp, runtime, helper, true)
         return probe.take(probe.indexOf("server.ServerPreflight")).filterNot { it == "-Dwurm.probe.network=true" } +
-            listOf("persistence.StorageAudit", runtime.absolutePath, store.absolutePath, world, if (capture) "baseline" else "check")
+            listOf("persistence.StorageAudit", runtime.absolutePath, store.absolutePath, world, mode)
     }
 }

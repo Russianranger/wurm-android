@@ -169,24 +169,24 @@ class GraphicsTestActivity : Activity() {
             if (restoreHudOnFocus && hasWindowFocus() && ClientSession.inputReady()) {
                 if (ClientSession.send("HUD restore-focus")) restoreHudOnFocus=false
             }
-            val file = ClientSession.graphicsFrame(this@GraphicsTestActivity)
+            val frames = ClientSession.graphicsFrames(this@GraphicsTestActivity)
             val currentEpoch=ClientSession.frameEpoch
             if (epoch != currentEpoch) {
                 epoch=currentEpoch; shownSequence=0; lastReadError=""; readRetryAt=0; frame.clearFrame()
                 statsAt=now; displayed=0; frameTimings.reset()
             }
-            if (!file.isFile) { if (shownSequence != 0) frame.clearFrame() }
+            if (!frames.exists()) { if (shownSequence != 0) frame.clearFrame() }
             else if (!reading && now >= readRetryAt) {
                 reading = true
                 val previousSequence=shownSequence
                 val generation=viewGeneration
                 reader.execute {
                     val readStart=SystemClock.elapsedRealtimeNanos()
-                    val result = runCatching { frameBuffers.readNewer(file,previousSequence) }
+                    val result = runCatching { frameBuffers.readNewer(frames,previousSequence) }
                     val readNanos=SystemClock.elapsedRealtimeNanos()-readStart
                     val posted=handler.post {
                       try {
-                        // Atomic rename makes an opened frame complete even if a newer one arrives.
+                        // An opened frame stays complete even after its name is reused for a newer one.
                         // Reject prior sessions/out-of-order frames, not a valid completed read.
                         if (!isDestroyed && resumed && viewGeneration == generation && ClientSession.frameEpoch == currentEpoch) result.fold({ lease ->
                             val data=lease?.frame ?: return@fold
@@ -263,7 +263,8 @@ class GraphicsTestActivity : Activity() {
         fun label(value: String, size: Float = 14f) = TextView(this).apply {
             text=value; textSize=size; setTextColor(Color.WHITE); column.addView(this)
         }
-        label(if (mode == "render") "JVM Graphics Test · 0.10.53" else "Game controls · 0.10.53",20f)
+        label(if (mode == "render") "JVM Graphics Test" else "Game controls",20f)
+        label(AppVersion.name(this),12f)
         fun button(label: String, action: () -> Unit) = Button(this).apply {
             text=label; setOnClickListener { action() }; column.addView(this,LinearLayout.LayoutParams(-1,-2))
         }

@@ -28,6 +28,17 @@ functions. No patch rejects are ignored. The pinned source includes upstream
 Android-port components are current. FreeType/font rendering is not exercised
 by the headless server milestone.
 
+Source build 2 links every library for 16 KB memory pages, which newer phones
+require; it still runs on 4 KB phones. NDK r21 needs both `max-page-size` and
+`common-page-size` for that, and `check-elf-pages.py` fails the build if any
+library misses either rule. Java's sources and the Android patch are unchanged
+from build 1.
+
+To take a published runtime into the app, replace `runtime.json` here with the
+`runtime.json` attached to that runtime release and commit it. Its
+`pageAlignment` is the alignment the app build then enforces for the whole
+runtime; build 1 has 4096, so apps built with it can't start Java on 16 KB phones.
+
 To reproduce on Ubuntu 22.04 with a host JDK 17:
 
 ```bash

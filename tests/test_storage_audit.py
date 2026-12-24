@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -47,6 +48,7 @@ class StorageAuditTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertNotIn("[audit] STORAGE_CHECK_COMPLETE", result.stdout)
             self.assertNotIn("[audit] BASELINE_CAPTURED", result.stdout)
+            self.assertNotIn("[audit] WORLD_CHECK_PASSED", result.stdout)
         return (self.store / "report.txt").read_text()
 
     def identities(self):
@@ -108,6 +110,67 @@ class StorageAuditTest(unittest.TestCase):
         self.assertIn("DB_CHECK_FAILED", report)
         self.assertEqual(baseline, (self.store / "baseline.bin").read_bytes())
         self.assertEqual(before, self.identities())
+
+    def crash(self, database, wal=False):
+        """Leave the bytes a killed server leaves: committed rows plus an unfinished transaction."""
+        script = self.folder / "crash.py"
+        script.write_text("""import os, signal, sqlite3, sys
+db = sqlite3.connect(sys.argv[1], isolation_level=None)
+if sys.argv[2] == "wal": db.execute("PRAGMA journal_mode=WAL")
+db.execute("PRAGMA cache_size=10")
+db.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, value TEXT)")
+db.execute("CREATE INDEX value_index ON items (value)")
+db.execute("BEGIN")
+db.executemany("INSERT INTO items (value) VALUES (?)", (("saved %05d" % i + " " * 60,) for i in range(3000)))
+db.execute("COMMIT")
+db.execute("BEGIN")
+db.execute("UPDATE items SET value = 'unfinished ' || id || hex(zeroblob(40))")
+os.kill(os.getpid(), signal.SIGKILL)
+""")
+        result = subprocess.run([sys.executable, str(script), str(database), "wal" if wal else "rollback"])
+        self.assertEqual(-9, result.returncode)
+        self.assertTrue(Path(str(database) + ("-wal" if wal else "-journal")).stat().st_size > 0)
+
+    def test_interrupted_world_is_recovered_on_copies_and_accepted_without_a_baseline(self):
+        for wal in (False, True):
+            database = self.runtime / f"localhost/sqlite/crashed-{'wal' if wal else 'rollback'}.db"
+            self.crash(database, wal)
+        before = self.identities()
+        # The ordinary audit opens copies read-only, which cannot undo an unfinished transaction.
+        self.assertIn("SQLITE_READONLY_ROLLBACK", self.audit("baseline", success=False))
+        report = self.audit("recover")
+        self.assertIn("WORLD_CHECK_PASSED", report)
+        self.assertIn("crashed-rollback.db tables=1 rows=3000", report)
+        self.assertIn("crashed-wal.db tables=1 rows=3000", report)
+        self.assertIn("SOURCE_UNCHANGED", report)
+        self.assertEqual(before, self.identities())
+        self.assertFalse((self.store / "baseline.bin").exists())
+        self.assertFalse((self.store / "last-check.bin").exists())
+
+    def test_damaged_interrupted_database_is_named_and_never_accepted(self):
+        database = self.runtime / "localhost/sqlite/crashed.db"
+        self.crash(database)
+        Path(str(database) + "-journal").unlink()  # The half-written pages can no longer be undone.
+        before = self.identities()
+        result = subprocess.run(["java", "-cp", self.cp, "persistence.StorageAudit", str(self.runtime),
+                                 str(self.store), "Adventure", "recover"], capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("[audit] DATABASE_DAMAGED localhost/sqlite/crashed.db", result.stdout)
+        self.assertNotIn("[audit] WORLD_CHECK_PASSED", result.stdout)
+        self.assertEqual(before, self.identities())
+
+    def test_index_damage_that_quick_check_misses_blocks_recovery(self):
+        with sqlite3.connect(self.database) as db:
+            db.execute("CREATE TABLE indexed (id INTEGER PRIMARY KEY, value TEXT)")
+            db.execute("CREATE INDEX by_value ON indexed (value)")
+            db.executemany("INSERT INTO indexed (value) VALUES (?)", (("value-%04d" % i,) for i in range(50)))
+        db.close()
+        data = self.database.read_bytes()
+        first = data.index(b"value-0007")
+        second = data.index(b"value-0007", first + 1)  # Table row and index entry now disagree.
+        self.database.write_bytes(data[:second] + b"value-9999" + data[second + 10:])
+        self.assertIn("BASELINE_CAPTURED", self.audit("baseline"))
+        self.assertIn("DB_CHECK_FAILED", self.audit("recover", success=False))
 
     def test_world_or_working_copy_change_requires_explicit_new_baseline(self):
         self.audit("baseline")
