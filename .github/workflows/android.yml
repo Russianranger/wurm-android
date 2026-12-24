@@ -11,7 +11,9 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Pinned like every other build input, because ubuntu-latest moves to a new system every two
+    # years. The bundled OpenAL can't be configured by CMake 4, which Ubuntu 26.04 comes with.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       # Builds for a release carry the permanent app ID and stay unsigned. The signing key is only
@@ -261,7 +263,7 @@ jobs:
   publish-import-preview:
     needs: build
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: write
@@ -292,7 +294,7 @@ jobs:
   publish-jvm-probe:
     needs: build
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
@@ -320,7 +322,7 @@ jobs:
   publish-managed-server:
     needs: build
     if: github.event_name == 'push' && github.ref == 'refs/heads/mod-launcher-test' && !github.event.repository.fork
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
