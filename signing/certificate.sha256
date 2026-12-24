@@ -2,3 +2,4 @@
 # are refused unless they are signed by exactly this certificate, because Android only installs an
 # update over the app when the certificate stays the same. Never change it after the first release.
 # scripts/create-signing-key prints the line that belongs here. See docs/SIGNING.md.
+d21e648c4975229a10096f71db944672b9a1afff0dedfbb8d02a8d4d96534832

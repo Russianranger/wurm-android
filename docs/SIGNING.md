@@ -2,9 +2,13 @@
 
 Android installs an update over an app only if both are signed with the same key. Releases up to
 0.10.53 each had a new throwaway key, which is why every one was a separate app. From 0.11.0 on,
-all releases use one permanent key. Only you have it: it is never in the repository.
+all releases use one permanent key. It is never in the repository.
 
-## Once: create the key
+**The key for this app already exists.** It was created on 2026-12-23, and its fingerprint is in
+`signing/certificate.sha256`. Don't create another one. Of the steps below, only 1 and 2 are left
+to do, once: keep `wurm-signing-key.zip` in a safe place and add the two secrets on GitHub.
+
+## How a key is created
 
 **On Windows**, download `scripts/create-signing-key.ps1` from this repository and run it in
 PowerShell from the folder it is in:

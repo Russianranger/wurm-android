@@ -20,7 +20,8 @@ Rules for every release from now on:
 - **Updates now install over existing data.** Anything unpacked into private storage must be
   refreshed or versioned. Imported servers hold their own copies of both SQLite JARs and
   `wurm-arm64-poc.jar`, so a release that changes those pins must also migrate the copies.
-- The key exists only with the user and in two repository secrets. Never ask for it.
+- The user holds the key as `wurm-signing-key.zip`, created on 2026-12-23 at their request.
+  Builds get it only from two repository secrets. Never commit it or ask for it.
 
 What changed:
 
@@ -72,8 +73,9 @@ Host evidence, no device claims:
 
 Next, in this order:
 
-1. The user creates the key, adds both secrets and commits the fingerprint
-   ([steps](SIGNING.md)). Until then the publishing job stops with a clear message.
+1. The user adds the two repository secrets from `wurm-signing-key.zip`
+   ([steps](SIGNING.md)). The fingerprint is already committed. Until the secrets exist, the
+   publishing job stops with a clear message.
 2. Follow the Actions run; it also builds the diagnostics APK. Verify the downloaded release
    as usual and record it here.
 3. Device checks from the release notes. Then compare G1 with Serial, and the normal with the
