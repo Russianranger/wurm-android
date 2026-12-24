@@ -1,5 +1,8 @@
 # Wurm 0.11.0: one permanent app, safer worlds
 
+> **Install 0.11.1 instead.** In 0.11.0 the game client can't start on phones with 4 KB memory
+> pages, which is nearly every phone. The steps below stay the same.
+
 This is the first version of the permanent Wurm app. Later versions install over it and keep
 your worlds, mods and settings, so you only have to move once.
 

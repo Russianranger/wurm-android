@@ -144,7 +144,7 @@ with zipfile.ZipFile(args.apk) as apk:
         data = apk.read("lib/arm64-v8a/"+name)
         assert hashlib.sha256(data).hexdigest() == digest
         if name.startswith(("libwurm_", "libgl4es")): assert (b"__asan_init" in data) == args.diagnostics, name
-        assert name == "libc++_shared.so" or not pages.problems(data), name # The NDK's copy only supports 4 KB pages.
+        assert not pages.problems(data, 4096 if name == "libc++_shared.so" else pages.PAGE), name # The NDK's copy only supports 4 KB pages.
         assert data[:6] == b"\x7fELF\x02\x01" and int.from_bytes(data[18:20], "little") == 183
     for name, digest in graphics["assetsSha256"].items():
         assert hashlib.sha256(apk.read("assets/"+name)).hexdigest() == digest

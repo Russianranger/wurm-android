@@ -2,11 +2,12 @@
 
 **Continuing this project in a new chat? Read [the maintained handoff](docs/HANDOFF.md) first.**
 
-**Current version: 0.11.0 — one permanent app, safer worlds.** Later versions install over
+**Current version: 0.11.1 — one permanent app, safer worlds.** Later versions install over
 it and keep your data. Moving from 0.10.53 needs one last backup and restore.
-[Release notes and how to move](docs/RELEASE_0_11_0.md).
+[What 0.11.1 fixes](docs/RELEASE_0_11_1.md).
+[0.11.0 notes and how to move](docs/RELEASE_0_11_0.md).
 [Signing and releasing](docs/SIGNING.md). [Maintained handoff](docs/HANDOFF.md).
-Not yet tested on a device.
+The server runs on a device; the game client is not confirmed there yet.
 
 **Previous test: 0.10.51 — inventory allocation and background frame delivery.**
 

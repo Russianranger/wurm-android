@@ -2,14 +2,43 @@
 
 Updated: 2026-12-23. Keep this file current when investigating, changing, or releasing the app. Start here when continuing in a new chat; then read the linked release/review documents and current source. Do not rely on a previous chat being available.
 
-## Current work — 0.11.0 permanent app and data safety
+## Current work — 0.11.1 the client can't start in 0.11.0
+
+First device run of 0.11.0, support bundle of 2026-12-24T05:05Z, Android 13, 4 KB pages:
+
+- The move from 0.10.53 worked: the server runs with the Adventure world, and the Live Map client
+  mod loads. G1 is active; its first pauses take 3 to 10 ms.
+- The client stops when it opens `libwurm_lwjgl3_opengl.so`: `can't enable GNU RELRO protection
+  … Out of memory`. EGL and the other libraries before it work.
+
+Cause: 0.11.0 added `-z common-page-size=16384` for the app's own libraries. The NDK's linker (LLD
+17) then rounds the end of RELRO up to 16 KB, but not the segment it belongs to. If nothing
+writable follows, RELRO ends past the library. With 4 KB pages the loader protects memory that
+isn't there and fails. Whether it happens depends on the position within a 16 KB page. The
+OpenGL library was hit in both APKs. `check-elf-pages.py` only looked at 16 KB pages.
+
+Fix in 0.11.1/code 69, [release notes](RELEASE_0_11_1.md):
+
+- `common-page-size` is gone again; `max-page-size=16384` alone is right for this linker. Built
+  from the pinned OpenGL sources with LLD 17.0.6, the old setting fails in 6 of 8 positions with
+  4 KB pages and the new one in none, with 4 KB and 16 KB pages.
+- `check-elf-pages.py` checks every page size a phone may have.
+- New `scripts/test-native-loading.py` opens every library of both APKs with a real loader under
+  QEMU, in both page sizes, in every build. It passes 0.10.53, and it finds exactly this library
+  in both 0.11.0 APKs, with the phone's error.
+
+**Prepared, not built by CI, published or run on a device yet.** Next: CI, publication, then the
+client on the Thor. After that, the prepared switch to Java runtime build 2 as 0.11.2: it is the
+same Java, only re-linked, and all its libraries open in both page sizes.
+
+## Previous release — 0.11.0 permanent app and data safety
 
 The user asked for fixes to the repository review: crash recovery, one permanent app and
 key, frame writes to storage, force stop, the remaining ways to lose world data, the Serial
 collector, ASan in the released app, 16 KB memory pages, and updating or removing mods.
 Version 0.11.0/code 68. See the [release notes and migration](RELEASE_0_11_0.md) and the
-[signing guide](SIGNING.md). **Built and tested by Android CI in pull request 1. Not published
-or run on a device yet.**
+[signing guide](SIGNING.md). **Published on 2026-12-24 and verified. The server runs on the
+device, but the client can't start; use 0.11.1.**
 
 Rules for every release from now on:
 
@@ -77,20 +106,30 @@ Host evidence, no device claims:
   password and fingerprint. `create-signing-key.ps1` ran on PowerShell 7.4 and passes
   Microsoft's compatibility check for 5.1, but was not run on Windows.
 
-Next, in this order:
+Next: device checks from the release notes, with 0.11.1. Then compare G1 with Serial, and the
+normal with the diagnostics build, on the Thor.
 
-1. The user adds the two repository secrets from `wurm-signing-key.zip`
-   ([steps](SIGNING.md)). The fingerprint is already committed. Until the secrets exist, the
-   publishing job stops with a clear message.
-2. Follow the Actions run; it also builds the diagnostics APK. Verify the downloaded release
-   as usual and record it here.
-3. Device checks from the release notes. Then compare G1 with Serial, and the normal with the
-   diagnostics build, on the Thor.
-4. `runtime.yml` builds and publishes `runtime-17.0.20-android-2` when these changes reach
-   `mod-launcher-test` (about 12 minutes). A test build of the same recipe passed in run
-   51491024928: all 33 native files are safe for 16 KB pages. Then replace
-   `runtime-build/runtime.json` with the file attached to that release, as a separate version,
-   and check it on the Thor before relying on it.
+### Published 0.11.0 verification
+
+Released from commit `9fe52134cd5c6bd62209b904074b7c45df4e822d` (merge of pull request 1), tree
+`0209255017c72d247e77f1a807ffdf091145083a`; the tag points to that commit.
+
+- [Release](https://github.com/Russianranger/wurm-android/releases/tag/v0.11.0), published
+  2026-12-24T04:13:05Z as a prerelease with 69 assets. All 68 files listed in SHA256SUMS match
+  the downloads. `Wurm-Server.apk`: 61,310,836 bytes, SHA-256
+  `e64a349aadbe3361e7390283f323a7723e56d11761a6f387fa81fbe487243cff`.
+  `Wurm-Server-Diagnostics.apk`: 69,458,310 bytes, SHA-256
+  `10f183ae061c60c385e0222b98d5dd3c2a6d8686fa18b8c0de0eb4cd888ab416`.
+- [CI 51504994496](https://github.com/Russianranger/wurm-android/actions/runs/51504994496): build
+  159172449892, publisher 159179080696. Host suite 231 tests, 35 expected private/platform skips.
+- Both APKs: package `io.github.russianranger.wurmlauncher.app`, code 68, one signer with the
+  pinned certificate, managed verifier passes. Only the diagnostics APK is debuggable and contains
+  ASan. The normal APK's manifest differs from 0.10.53 only in ID, version and debug flag.
+- [Java runtime build 2](https://github.com/Russianranger/wurm-android/releases/tag/runtime-17.0.20-android-2),
+  CI 51504994507, archive SHA-256
+  `0ed1b8eddc39cc89e074201f1b297a26549b910d7b85cda7cd1e9f94eeca05bc`. The same 231 files as build 1
+  with the same dependencies, symbols and section sizes; of 20,591 Java entries only three
+  generated ones differ, in build hashes. Not used by the app yet.
 
 ## Previous release — 0.10.53 allocation pauses and client-work stalls
 
