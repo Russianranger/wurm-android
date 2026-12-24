@@ -8,8 +8,8 @@ The user asked for fixes to the repository review: crash recovery, one permanent
 key, frame writes to storage, force stop, the remaining ways to lose world data, the Serial
 collector, ASan in the released app, 16 KB memory pages, and updating or removing mods.
 Version 0.11.0/code 68. See the [release notes and migration](RELEASE_0_11_0.md) and the
-[signing guide](SIGNING.md). **Checked on a Linux host only: not yet built by Android CI,
-published, or run on a device.**
+[signing guide](SIGNING.md). **Built and tested by Android CI in pull request 1. Not published
+or run on a device yet.**
 
 Rules for every release from now on:
 
@@ -22,6 +22,10 @@ Rules for every release from now on:
   `wurm-arm64-poc.jar`, so a release that changes those pins must also migrate the copies.
 - The user holds the key as `wurm-signing-key.zip`, created on 2026-12-23 at their request.
   Builds get it only from two repository secrets. Never commit it or ask for it.
+- Build images are pinned: `ubuntu-24.04` for the app, because CMake 4 on Ubuntu 26.04 refuses
+  the bundled OpenAL, and `ubuntu-22.04` for the Java runtime. GitHub removes 22.04 on
+  2027-04-17, with interruptions from 2027-03-23, so move `runtime.yml` before building another
+  runtime after that.
 
 What changed:
 
@@ -58,8 +62,10 @@ Host evidence, no device claims:
 - Full host suite: 231 tests, 24 skipped for missing private fixtures, no failures. Kotlin tests:
   159 for the app against API 33 and 34 signatures, 22 for the JVM probe. 29 deliberately
   introduced bugs in recovery, mods, frames and process handling are all caught.
-- `build.gradle.kts` was evaluated with a stand-in Android plugin, and the publishing job's
-  shell steps were rehearsed with real signing. Android's own build has not run yet.
+- Android CI run 51492918584 passed: compile, unit tests, lint, both native variants, GLES
+  readback and all packaging checks for both APKs. Pull request builds also rehearse the
+  permanent release build and its signing with a throwaway key.
+- The publishing job's own shell steps were rehearsed locally with real signing.
 - Frames at 720p/60 with two real processes on ext4 and Android-like write-back settings:
   221 MB/s before, 4 KB/s after; publish time 1.26 → 0.84 ms; 900 of 900 frames shown, none
   torn. The device's f2fs was not available.
@@ -80,9 +86,11 @@ Next, in this order:
    as usual and record it here.
 3. Device checks from the release notes. Then compare G1 with Serial, and the normal with the
    diagnostics build, on the Thor.
-4. `runtime.yml` builds `runtime-17.0.20-android-2` when these changes are pushed (up to 90
-   minutes). Then replace `runtime-build/runtime.json` with the file attached to that release,
-   as a separate version, and check it on the Thor before relying on it.
+4. `runtime.yml` builds and publishes `runtime-17.0.20-android-2` when these changes reach
+   `mod-launcher-test` (about 12 minutes). A test build of the same recipe passed in run
+   51491024928: all 33 native files are safe for 16 KB pages. Then replace
+   `runtime-build/runtime.json` with the file attached to that release, as a separate version,
+   and check it on the Thor before relying on it.
 
 ## Previous release — 0.10.53 allocation pauses and client-work stalls
 
