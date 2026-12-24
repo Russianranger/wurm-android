@@ -119,7 +119,9 @@ def main():
         with ThreadPoolExecutor(max_workers=4) as pool:
             objects = list(pool.map(compile_one, enumerate(files)))
         target = native/f'lib{name}.so'
-        run([cc, '-shared', *sanitizer, '-Wl,--build-id=sha1', '-Wl,--no-undefined', '-Wl,-z,max-page-size=16384', '-Wl,-z,common-page-size=16384', f'-Wl,-soname,lib{name}.so',
+        # Not common-page-size as well: this NDK's linker then lets RELRO end past the library, and
+        # phones with 4 KB pages refuse to open it.
+        run([cc, '-shared', *sanitizer, '-Wl,--build-id=sha1', '-Wl,--no-undefined', '-Wl,-z,max-page-size=16384', f'-Wl,-soname,lib{name}.so',
              *objects, *libraries, '-o', target], folder/'link.log')
         print(f'Built {target.name}', flush=True)
 
@@ -186,7 +188,7 @@ def main():
             raise ValueError('Not ARM64 ELF: '+path.name)
         if path.name.startswith(('libwurm_', 'libgl4es')) and (b'__asan_init' in contents) != asan:
             raise ValueError('ASan instrumentation belongs in the diagnostics build only: '+path.name)
-        unsafe = [] if path.name == 'libc++_shared.so' else pages.problems(contents)
+        unsafe = pages.problems(contents, 4096 if path.name == 'libc++_shared.so' else pages.PAGE)
         if unsafe: raise ValueError(f'{path.name} does not support 16 KB pages: {unsafe}')
         dynamic = subprocess.check_output([str(readelf), '-d', str(path)], text=True)
         for dependency in re.findall(r'\(NEEDED\).*?\[(.*?)\]', dynamic):

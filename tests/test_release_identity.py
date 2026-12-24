@@ -71,7 +71,10 @@ class PageSizeTest(unittest.TestCase):
         self.assertEqual([], problems(self.library(16384)))
         self.assertEqual([], problems(self.library(65536, relro=0x3000)))  # Fills its own segment.
         self.assertEqual([], problems(self.library(4096, relro=0x1000), 4096))
-        self.assertIn('RELRO', problems(self.library(16384, relro=0x1000))[0])  # Would lock writable data in the same page.
+        self.assertEqual(['RELRO locks other writable data with 16384-byte pages'], problems(self.library(16384, relro=0x1000)))
+        self.assertEqual(2, len(problems(self.library(16384, relro=0x1800))))  # In both page sizes.
+        # The OpenGL library of 0.11.0: fine with 16 KB pages, but unusable on every other phone.
+        self.assertEqual(['RELRO reaches 4096 bytes past the library with 4096-byte pages'], problems(self.library(16384, relro=0x4000)))
         self.assertEqual(2, len(problems(self.library(4096))))
         self.assertEqual(1, len(problems(self.library(16384, skew=0x1000))))
         self.assertEqual(['not a 64-bit little-endian ELF file'], problems(b'\x7fELF\x01\x01'+bytes(60)))

@@ -31,8 +31,9 @@ by the headless server milestone.
 Source build 2 links every library for 16 KB memory pages, which newer phones
 require; it still runs on 4 KB phones. NDK r21 needs both `max-page-size` and
 `common-page-size` for that, and `check-elf-pages.py` fails the build if any
-library misses either rule. Java's sources and the Android patch are unchanged
-from build 1.
+library misses either rule. (The newer linker for the app's own libraries must
+not get `common-page-size`; see `scripts/test-native-loading.py`.) Java's sources
+and the Android patch are unchanged from build 1.
 
 To take a published runtime into the app, replace `runtime.json` here with the
 `runtime.json` attached to that runtime release and commit it. Its

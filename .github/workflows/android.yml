@@ -153,6 +153,8 @@ jobs:
           path: diagnostic-dist/
           if-no-files-found: error
 
+      - name: Install an ARM64 loader for the native library test
+        run: sudo apt-get install -y -qq --no-install-recommends qemu-user gcc-aarch64-linux-gnu libc6-dev-arm64-cross
       - name: Verify and prepare managed server release
         run: |
           mkdir -p managed-dist/runtime-sources
@@ -164,6 +166,7 @@ jobs:
           cp "app/build/outputs/apk/managedDiagnostics/app-managedDiagnostics$suffix.apk" "$diagnostics"
           python3 scripts/verify-managed-apk.py "$normal"
           python3 scripts/verify-managed-apk.py --diagnostics "$diagnostics"
+          python3 scripts/test-native-loading.py "$normal" "$diagnostics"
           python3 scripts/check-release.py "--$identity-apk" "$normal" "--$identity-apk" "$diagnostics"
           for apk in "$normal" "$diagnostics"; do
             if "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs "$apk"; then signed=true; else signed=false; fi
