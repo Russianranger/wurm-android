@@ -253,6 +253,22 @@ jobs:
           cd managed-dist
           find . -type f ! -name release-notes.md -printf '%P\n' | sort | xargs -d '\n' sha256sum > "$RUNNER_TEMP/SHA256SUMS"
           mv "$RUNNER_TEMP/SHA256SUMS" .
+      - name: Rehearse the release build and its signing
+        # Otherwise the first real run of both would be the one that publishes.
+        if: env.WURM_RELEASE_BUILD != 'true'
+        run: |
+          WURM_RELEASE_BUILD=true bash ./gradlew --no-daemon :app:assembleManagedPreview :app:assembleManagedDiagnostics
+          release="$RUNNER_TEMP/release"; key="$RUNNER_TEMP/throwaway-key"
+          mkdir "$release"
+          cp app/build/outputs/apk/managedPreview/app-managedPreview-unsigned.apk "$release/Wurm-Server-unsigned.apk"
+          cp app/build/outputs/apk/managedDiagnostics/app-managedDiagnostics-unsigned.apk "$release/Wurm-Server-Diagnostics-unsigned.apk"
+          bash scripts/create-signing-key.sh "$key" >/dev/null
+          WURM_SIGNING_KEYSTORE="$(cat "$key/WURM_SIGNING_KEYSTORE.txt")" WURM_SIGNING_PASSWORD="$(cat "$key/WURM_SIGNING_PASSWORD.txt")" \
+            python3 scripts/sign-release.py --certificate "$key/certificate.sha256.txt" "$release"
+          python3 scripts/verify-managed-apk.py "$release/Wurm-Server.apk"
+          python3 scripts/verify-managed-apk.py --diagnostics "$release/Wurm-Server-Diagnostics.apk"
+          python3 scripts/check-release.py --permanent-apk "$release/Wurm-Server.apk" --permanent-apk "$release/Wurm-Server-Diagnostics.apk"
+          rm -r "$release" "$key"
       - name: Upload managed server APK and matching runtime source
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

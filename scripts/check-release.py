@@ -66,6 +66,7 @@ def check_history(values, root=ROOT):
 def find_aapt():
     if os.environ.get('AAPT'): return os.environ['AAPT']
     tools = Path(os.environ.get('ANDROID_HOME', '/nonexistent')) / 'build-tools'
+    if (tools/'34.0.0/aapt2').is_file(): return str(tools/'34.0.0/aapt2')  # What this project is built with.
     versions = sorted((tuple(map(int, p.parent.name.split('.'))), p) for p in tools.glob('*/aapt2') if re.fullmatch(r'[\d.]+', p.parent.name))
     if not versions: raise Refused('Android build-tools with aapt2 are required')
     return str(versions[-1][1])

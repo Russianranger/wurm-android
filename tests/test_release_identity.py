@@ -96,11 +96,12 @@ class SigningKeyTest(unittest.TestCase):
                 with self.assertRaisesRegex(signing.Refused, message): signing.open_key(other, dict(secrets, **{name: value}))
             # The pin decides before apksigner is ever started.
             release = home/'release'; release.mkdir(); (release/'Wurm-Server-unsigned.apk').write_bytes(b'')
-            for pin, message in [(None, 'no fingerprint yet'), ('0'*64, 'not the permanent key')]:
-                signing.pinned = lambda pin=pin: pin
+            pin = home/'pin'
+            for text, message in [('# comment\n', 'no fingerprint yet'), ('0'*64, 'not the permanent key')]:
+                pin.write_text(text)
                 os.environ.update(APKSIGNER='/nonexistent/apksigner', WURM_SIGNING_KEYSTORE=secrets['WURM_SIGNING_KEYSTORE'], WURM_SIGNING_PASSWORD=secrets['WURM_SIGNING_PASSWORD'])
                 try:
-                    with self.assertRaisesRegex(signing.Refused, message): signing.sign(release)
+                    with self.assertRaisesRegex(signing.Refused, message): signing.sign(release, pin)
                 finally:
                     for name in ('APKSIGNER', 'WURM_SIGNING_KEYSTORE', 'WURM_SIGNING_PASSWORD'): del os.environ[name]
 

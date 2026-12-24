@@ -26,7 +26,7 @@ class Refused(Exception):
     """A reason the operator can act on."""
 
 
-def pinned(path=PIN):
+def pinned(path):
     lines = [line.strip().replace(':', '').lower() for line in path.read_text().splitlines() if not line.startswith('#') and line.strip()]
     if len(lines) > 1 or any(not re.fullmatch('[0-9a-f]{64}', line) for line in lines):
         raise Refused('signing/certificate.sha256 must contain exactly one SHA-256 fingerprint')
@@ -34,8 +34,10 @@ def pinned(path=PIN):
 
 
 def find_apksigner():
+    """The version this project is built with if it is installed, otherwise the newest."""
     if os.environ.get('APKSIGNER'): return os.environ['APKSIGNER']
     tools = Path(os.environ.get('ANDROID_HOME', '/nonexistent')) / 'build-tools'
+    if (tools/'34.0.0/apksigner').is_file(): return str(tools/'34.0.0/apksigner')
     versions = sorted((tuple(map(int, p.parent.name.split('.'))), p) for p in tools.glob('*/apksigner') if re.fullmatch(r'[\d.]+', p.parent.name))
     found = str(versions[-1][1]) if versions else shutil.which('apksigner')
     if not found: raise Refused('Android build-tools with apksigner are required')
@@ -75,10 +77,10 @@ def contents(apk):
     with zipfile.ZipFile(apk) as archive: return {entry.filename: (entry.CRC, entry.file_size) for entry in archive.infolist()}
 
 
-def sign(folder):
+def sign(folder, certificate=PIN):
     unsigned = sorted(folder.glob('*-unsigned.apk'))
     if not unsigned: raise Refused(f'No unsigned APKs in {folder}')
-    expected = pinned()
+    expected = pinned(certificate)
     env, apksigner = dict(os.environ), find_apksigner()
     with tempfile.TemporaryDirectory(prefix='wurm-signing-') as private:
         key, alias, fingerprint = open_key(Path(private), env)
@@ -97,13 +99,15 @@ def sign(folder):
             if set(re.findall(r'certificate SHA-256 digest: ([0-9a-f]{64})', report)) != {expected}: raise Refused(f'{target.name} has an unexpected signer')
             if contents(source) != contents(target): raise Refused(f'Signing changed the contents of {target.name}')
             source.unlink()
-            print(f'Signed {target.name} with the permanent key {expected}')
+            print(f'Signed {target.name} with the key {expected}')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('folder', type=Path, help='folder with the *-unsigned.apk files of the build job')
-    try: sign(parser.parse_args().folder)
+    parser.add_argument('--certificate', type=Path, default=PIN, help='expected fingerprint; pull requests rehearse with a throwaway key')
+    args = parser.parse_args()
+    try: sign(args.folder, args.certificate)
     except Refused as reason: raise SystemExit(f'::error::{reason}') from None
 
 
