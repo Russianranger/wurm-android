@@ -36,11 +36,14 @@ class AppBackup(private val files: File, private val limit: Long=64L*1024*1024*1
     private fun props(file: File)=Properties().apply { file.inputStream().use { load(it) } }
     private fun eligible(): List<File> {
         val selected=mutableListOf<File>()
-        val server=ManagedWorkspace(File(files,"managed-preview"))
+        // A lost pointer must never lead to a "complete" backup without the world.
+        val server=ManagedWorkspace(File(files,"managed-preview")).apply { repairPointers() }
+        check(server.imports.current()!=null || server.working()==null) { "The original server import can't be identified, so this backup could not be restored. Export the working server ZIP instead." }
         server.imports.current()?.let { selected+=File(server.home,"original/current"); selected+=File(server.home,"original/${it.generation}") }
         server.working()?.let { selected+=File(server.home,"working"); selected+=it }
-        listOf("before-start.zip","recovery-required").map { File(server.home,it) }.filter(File::exists).forEach(selected::add)
-        val client=ClientStore(File(files,"managed-client"))
+        server.backupCheckpoints().forEach { selected+=it.file }
+        listOf(server.recoveryRequired,server.unconfirmed).filter(File::exists).forEach(selected::add)
+        val client=ClientStore(File(files,"managed-client")).apply { repairPointer() }
         client.current()?.let { selected+=File(client.home,"current"); selected+=File(client.home,it.id) }
         File(client.home,"user").takeIf(File::exists)?.let(selected::add)
         File(files,"controller.properties").takeIf(File::exists)?.let(selected::add)

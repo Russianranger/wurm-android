@@ -50,7 +50,7 @@ class ManagedWorkspaceTest {
             assertFalse(workspace.recoveryRequired.exists())
             assertArrayEquals(byteArrayOf(4, 5, 6), File(recovered, "Adventure/sqlite/items.db").readBytes())
             assertArrayEquals("unchanged\r\n".toByteArray(), File(recovered, "Adventure/wurm.ini").readBytes())
-            assertTrue(workspace.checkpoint.isFile)
+            assertTrue(workspace.checkpoints().single().file.isFile)
             val restored = workspace.restoreOriginal {}
             assertArrayEquals(byteArrayOf(1, 2, 3), File(restored, "Adventure/sqlite/items.db").readBytes())
         }
@@ -60,7 +60,7 @@ class ManagedWorkspaceTest {
         val workspace = workspace()
         workspace.exclusive {
             val before = workspace.working()!!
-            workspace.checkpoint.writeText("broken ZIP")
+            File(workspace.home, "before-start.zip").writeText("broken ZIP") // The single checkpoint older versions kept.
             workspace.recoveryRequired.writeText("simulated interrupted server")
             assertTrue(runCatching { workspace.restoreCheckpoint(poc) {} }.isFailure)
             assertEquals(before, workspace.working())
@@ -75,7 +75,7 @@ class ManagedWorkspaceTest {
         val workspace = workspace()
         workspace.exclusive {
             workspace.saveCheckpoint {}
-            val saved = workspace.checkpoint.readBytes()
+            val saved = workspace.checkpoints().single().file.readBytes()
             val out = ByteArrayOutputStream()
             workspace.export(workspace.working()!!, out)
             val names = mutableListOf<String>()
@@ -88,7 +88,145 @@ class ManagedWorkspaceTest {
             val outside = temp.newFile().apply { writeText("outside data must not be exported") }
             Files.createSymbolicLink(File(workspace.working(), "outside").toPath(), outside.toPath())
             assertTrue(runCatching { workspace.saveCheckpoint {} }.isFailure)
-            assertArrayEquals(saved, workspace.checkpoint.readBytes())
+            assertArrayEquals(saved, workspace.checkpoints().single().file.readBytes())
+            assertFalse(File(workspace.home, "checkpoint.pending").exists())
+        }
+    }
+    private fun ManagedWorkspace.database() = File(working()!!, "Adventure/sqlite/items.db")
+    private fun ManagedWorkspace.pointer() = File(home, "working")
+    private fun ManagedWorkspace.worldFolders() = home.listFiles().orEmpty().filter { it.name.startsWith("work-") }.map { it.name }.sorted()
+
+    @Test fun repeatedInterruptionsNeverRotateOutTheLastConfirmedCheckpoint() {
+        val workspace = workspace()
+        workspace.exclusive {
+            workspace.database().writeText("good evening")
+            workspace.saveCheckpoint {}; workspace.sessionStarting(); workspace.sessionEnded()
+            workspace.saveCheckpoint {}
+            for (night in 1..5) {
+                workspace.sessionStarting() // The server ran and the phone died.
+                assertTrue(workspace.recoveryRequired.exists())
+                workspace.database().writeText("interrupted $night")
+                workspace.keepCurrentWorld()
+                assertFalse(workspace.recoveryRequired.exists())
+                workspace.saveCheckpoint {}
+            }
+            val saved = workspace.checkpoints()
+            assertEquals(listOf(7, 6, 5, 2), saved.map { it.sequence })
+            assertEquals(listOf(false, false, false, true), saved.map { it.confirmed })
+            val recovered = workspace.restoreCheckpoint(poc, saved.last()) {}
+            assertEquals("good evening", File(recovered, "Adventure/sqlite/items.db").readText())
+            workspace.saveCheckpoint {} // Restored from a confirmed state, so confirmed again.
+            assertTrue(workspace.checkpoints().first().confirmed)
+            assertEquals(ManagedWorkspace.KEEP_CHECKPOINTS, workspace.checkpoints().size)
+        }
+    }
+    @Test fun normalShutdownConfirmsAWorldThatWasKept() {
+        val workspace = workspace()
+        workspace.exclusive {
+            workspace.saveCheckpoint {}; workspace.sessionStarting(); workspace.keepCurrentWorld()
+            workspace.saveCheckpoint {}; workspace.sessionStarting(); workspace.sessionEnded()
+            workspace.saveCheckpoint {}
+            assertEquals(listOf(true, false, true), workspace.checkpoints().map { it.confirmed })
+            assertFalse(workspace.unconfirmed.exists())
+        }
+    }
+    @Test fun worldFilesCutShortSinceTheCheckpointAreFoundWithoutFlaggingNormalPlay() {
+        val workspace = workspace()
+        workspace.exclusive {
+            val world = File(workspace.working(), "Adventure")
+            File(world, "top_layer.map").writeBytes(ByteArray(4096)); File(world, "sqlite/wurmitems.db").writeBytes(ByteArray(100) { 1 })
+            File(world, "server.log").writeText("old log"); File(world, "sqlite/wurmitems.db-journal").writeText("journal")
+            workspace.saveCheckpoint {}
+            val checkpoint = workspace.checkpoints().first()
+            File(world, "top_layer.map").writeBytes(ByteArray(4096) { 7 }); File(world, "sqlite/wurmitems.db").writeBytes(ByteArray(300))
+            File(world, "server.log").delete(); File(world, "sqlite/wurmitems.db-journal").delete()
+            assertEquals(emptyList<String>(), workspace.filesLostSince(checkpoint))
+            File(world, "top_layer.map").writeBytes(ByteArray(1024)); File(world, "sqlite/wurmitems.db").writeText(""); File(world, "wurm.ini").delete()
+            assertEquals(setOf("Adventure/top_layer.map", "Adventure/sqlite/wurmitems.db", "Adventure/wurm.ini"), workspace.filesLostSince(checkpoint).toSet())
+        }
+    }
+    @Test fun pointerEmptiedOrLostByAPowerCutSelectsTheOnlyWorldInsteadOfDeletingIt() {
+        for (damage in listOf<(File) -> Unit>({ it.writeText("") }, { it.delete() }, { it.writeText("work-00000000-0000-0000-0000-000000000000") })) {
+            val workspace = workspace()
+            workspace.exclusive { workspace.database().writeText("months of play") }
+            damage(workspace.pointer())
+            workspace.exclusive { assertEquals("months of play", workspace.database().readText()) }
+            assertEquals("months of play", ManagedWorkspace(workspace.home).database().readText())
+        }
+    }
+    @Test fun unidentifiableWorldIsReportedNeverDeletedAndRestoringStillWorks() {
+        for (damage in listOf<(File) -> Unit>({ it.writeText("") }, { it.delete() })) {
+            val workspace = workspace()
+            workspace.exclusive { workspace.saveCheckpoint {} }
+            val second = File(workspace.home, "work-11111111-1111-1111-1111-111111111111").apply { mkdirs(); File(this, "world").writeText("maybe current") }
+            damage(workspace.pointer())
+            val before = workspace.worldFolders()
+            workspace.exclusive {
+                assertTrue(runCatching { workspace.working() }.exceptionOrNull()!!.message!!.contains("nothing was changed or deleted"))
+                assertTrue(runCatching { workspace.ensureWorking {} }.isFailure)
+            }
+            assertEquals(2, before.size); assertEquals(before, workspace.worldFolders())
+            assertEquals("maybe current", File(second, "world").readText())
+            workspace.exclusive { workspace.restoreCheckpoint(poc) {} }
+            assertArrayEquals(byteArrayOf(1, 2, 3), workspace.database().readBytes())
+        }
+    }
+    @Test fun damagedImportRecordIsRepairedOrReplacedWithoutTouchingTheWorld() {
+        val workspace = workspace()
+        val record = File(workspace.home, "original/current")
+        workspace.exclusive { workspace.database().writeText("months of play") }
+        for (damage in listOf<(File) -> Unit>({ it.writeText("") }, { it.delete() })) {
+            damage(record)
+            workspace.exclusive { assertEquals(listOf("Adventure"), workspace.imports.current()!!.worlds) }
+        }
+        // Two candidate imports can't be told apart: importing again must work and keep the world.
+        File(workspace.home, "original").listFiles()!!.single { it.isDirectory }.copyRecursively(File(workspace.home, "original/22222222-2222-2222-2222-222222222222"))
+        record.writeText("")
+        val archive = ByteArrayOutputStream().also { workspace.export(workspace.working()!!, it) }.toByteArray()
+        workspace.exclusive {
+            assertTrue(runCatching { workspace.imports.current() }.isFailure)
+            workspace.importRuntime(archive.inputStream(), poc, {}) {}
+            assertEquals("months of play", workspace.database().readText())
+            assertEquals(1, File(workspace.home, "original").listFiles()!!.count { it.isDirectory })
+        }
+    }
+    @Test fun exportedWorldCanBeEditedAndImportedAgainWithTheReplacedWorldStillRestorable() {
+        val workspace = workspace()
+        workspace.exclusive {
+            workspace.database().writeText("edited on a PC")
+            val archive = ByteArrayOutputStream().also { workspace.export(workspace.working()!!, it) }.toByteArray()
+            workspace.database().writeText("still on the phone")
+            workspace.sessionStarting() // Importing is also a way out of an interrupted session.
+            workspace.importRuntime(archive.inputStream(), poc, {}) {}
+            assertEquals("edited on a PC", workspace.database().readText())
+            assertEquals("edited on a PC", File(workspace.imports.current()!!.runtime, "Adventure/sqlite/items.db").readText())
+            assertFalse(workspace.recoveryRequired.exists())
+            assertFalse("the replaced world had no confirmed shutdown", workspace.checkpoints().single().confirmed)
+            workspace.restoreCheckpoint(poc) {}
+            assertEquals("still on the phone", workspace.database().readText())
+        }
+    }
+    @Test fun failedReplacementImportKeepsTheCurrentServerAndWorld() {
+        val workspace = workspace()
+        workspace.exclusive {
+            val before = workspace.imports.current()!!.generation
+            workspace.database().writeText("still on the phone")
+            assertTrue(runCatching { workspace.importRuntime(zip(mapOf("readme.txt" to byteArrayOf(1))).inputStream(), poc, {}) {} }.isFailure)
+            assertEquals(before, workspace.imports.current()!!.generation)
+            assertEquals("still on the phone", workspace.database().readText())
+        }
+    }
+    @Test fun worldListFollowsACheckpointFromAnotherImport() {
+        val workspace = workspace()
+        workspace.exclusive {
+            workspace.saveCheckpoint {}
+            val adventure = workspace.checkpoints().single()
+            val fixtureJar = zip(mapOf("fixture" to byteArrayOf(1)))
+            workspace.importRuntime(zip(ManagedRuntimeStore.REQUIRED_JARS.associateWith { fixtureJar } +
+                mapOf("lib/a.jar" to fixtureJar, "Creative/wurm.ini" to byteArrayOf(1))).inputStream(), poc, {}) {}
+            assertEquals(listOf("Creative"), workspace.worlds())
+            workspace.restoreCheckpoint(poc, adventure) {}
+            assertEquals(listOf("Adventure"), workspace.worlds())
         }
     }
     @Test fun simultaneousWorkspaceOperationIsRejectedAndLockReleasesAfterFailure() {
@@ -116,7 +254,7 @@ class ManagedWorkspaceTest {
         val probeCp = probe[probe.indexOf("-cp") + 1]
         assertFalse("server.jar" in probeCp)
         assertFalse("common.jar" in probeCp)
-        val audit = config.auditArguments(File("/native"), File("/java"), File("/session/tmp"), File("/work"), File("/helper.jar"), File("/audit"), false)
+        val audit = config.auditArguments(File("/native"), File("/java"), File("/session/tmp"), File("/work"), File("/helper.jar"), File("/audit"), ServerTask.CHECK)
         assertEquals(listOf("persistence.StorageAudit", "/work", "/audit", "My Adventure", "check"), audit.takeLast(5))
         assertFalse("-Dwurm.probe.network=true" in audit)
         assertEquals(probeCp, audit[audit.indexOf("-cp") + 1])

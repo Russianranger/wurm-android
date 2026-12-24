@@ -1,11 +1,21 @@
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.Properties
 import java.util.zip.ZipInputStream
 
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+val releaseInfo = Properties().apply { rootProject.file("version.properties").inputStream().use { load(it) } }
+
+// The permanent app ID belongs to the permanent key. The release workflow asks for that ID and
+// gets an unsigned APK, which it signs in a separate job without any build code. A local build
+// can sign directly with WURM_SIGNING_STORE. Every other build uses the preview ID, so an APK
+// signed with a throwaway debug key can never occupy the place of the permanent app.
+val permanentSigningStore = providers.environmentVariable("WURM_SIGNING_STORE").orNull
+val permanentIdentity = permanentSigningStore != null || providers.environmentVariable("WURM_RELEASE_BUILD").orNull == "true"
 
 // JVM bytecode is a runtime asset, not an Android/D8 dependency. No Wurm JARs
 // are needed to build the APK. Update all pins together after rebuilding source.
@@ -89,22 +99,28 @@ val packageClientCompat by tasks.registering(Jar::class) {
 
 val prepareManagedRuntime by tasks.registering(Exec::class) {
     inputs.files(rootProject.file("scripts/prepare-managed-runtime.py"), rootProject.file("scripts/prepare-jvm-probe.py"),
+        rootProject.file("scripts/check-elf-pages.py"),
         rootProject.file("runtime-build/runtime.json"), rootProject.fileTree("runtime-probe/native"))
     outputs.dir(layout.buildDirectory.dir("generated/managedRuntime"))
     workingDir(rootProject.projectDir)
     commandLine("python3", rootProject.file("scripts/prepare-managed-runtime.py").absolutePath)
 }
 
-val prepareClientGraphics by tasks.registering(Exec::class) {
+// Same sources twice: normal libraries for the app, and AddressSanitizer ones for the diagnostics APK.
+fun registerGraphics(name: String, folder: String, vararg options: String) = tasks.register<Exec>(name) {
     inputs.files(rootProject.file("scripts/prepare-client-graphics.py"), rootProject.file("scripts/build-lwjgl-api.py"),
-        rootProject.file("scripts/build-asan-runtime.py"),
+        rootProject.file("scripts/build-asan-runtime.py"), rootProject.file("scripts/check-elf-pages.py"),
         rootProject.file("scripts/ExportAuditPlatform.java"), rootProject.file("scripts/build-window-api.py"),
         rootProject.file("scripts/patch-gl4es.py"),
         rootProject.file("runtime-probe/src/client/DesktopInput.java"), rootProject.fileTree("graphics-compat"))
-    outputs.dir(layout.buildDirectory.dir("generated/clientGraphics"))
+    outputs.dir(layout.buildDirectory.dir("generated/$folder"))
     workingDir(rootProject.projectDir)
-    commandLine("python3", rootProject.file("scripts/prepare-client-graphics.py").absolutePath)
+    commandLine("python3", rootProject.file("scripts/prepare-client-graphics.py").absolutePath, *options)
 }
+val prepareClientGraphics = registerGraphics("prepareClientGraphics", "clientGraphics")
+val prepareDiagnosticGraphics = registerGraphics("prepareDiagnosticGraphics", "clientGraphicsAsan", "--asan")
+// They share one download folder.
+prepareDiagnosticGraphics.configure { mustRunAfter(prepareClientGraphics) }
 
 // Pure Java dependency for the optional mod child JVM, not an Android classpath dependency.
 val modBytecode by configurations.creating
@@ -145,8 +161,8 @@ android {
         minSdk = 33
         // This first, sideload-only milestone targets the Android 13 POC.
         targetSdk = 33
-        versionCode = 67
-        versionName = "0.10.53"
+        versionCode = releaseInfo.getProperty("versionCode").toInt()
+        versionName = releaseInfo.getProperty("versionName")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -154,12 +170,11 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { buildConfig = false }
-    // Optional persistent signing, supplied privately by the release operator.
+    // Optional local signing, supplied privately by the release operator.
     // Never generate a new "release" identity implicitly or commit a private key.
-    val managedSigningStore = providers.environmentVariable("WURM_SIGNING_STORE").orNull
     signingConfigs {
-        if (managedSigningStore != null) create("managedRelease") {
-            storeFile = file(managedSigningStore)
+        if (permanentSigningStore != null) create("managedRelease") {
+            storeFile = file(permanentSigningStore)
             storePassword = requireNotNull(System.getenv("WURM_SIGNING_PASSWORD"))
             keyAlias = requireNotNull(System.getenv("WURM_SIGNING_ALIAS"))
             keyPassword = requireNotNull(System.getenv("WURM_SIGNING_KEY_PASSWORD"))
@@ -169,10 +184,25 @@ android {
     buildTypes {
         create("managedPreview") {
             initWith(getByName("debug"))
-            // Separate package preserves the earlier preview's data/debug signature.
-            applicationIdSuffix = ".allocationstalls"
-            if (managedSigningStore != null) signingConfig = signingConfigs.getByName("managedRelease")
-            versionNameSuffix = "-managed-preview"
+            isDebuggable = false
+            val permanentId = releaseInfo.getProperty("releaseApplicationId")
+            check(permanentId.startsWith(defaultConfig.applicationId + ".")) { "releaseApplicationId must extend the base application ID" }
+            applicationIdSuffix = if (permanentIdentity) permanentId.removePrefix(defaultConfig.applicationId!!) else ".preview"
+            versionNameSuffix = if (permanentIdentity) null else "-preview"
+            signingConfig = when {
+                permanentSigningStore != null -> signingConfigs.getByName("managedRelease")
+                permanentIdentity -> null // Unsigned: it can't be installed until the release job signs it.
+                else -> signingConfigs.getByName("debug")
+            }
+            matchingFallbacks += listOf("debug")
+        }
+        // Same app, ID and key, with memory-error detection in the native client libraries. It can be
+        // installed over the normal app to investigate a crash, and replaced by the normal app again.
+        create("managedDiagnostics") {
+            initWith(getByName("managedPreview"))
+            isDebuggable = true
+            applicationIdSuffix = getByName("managedPreview").applicationIdSuffix
+            versionNameSuffix = (getByName("managedPreview").versionNameSuffix ?: "") + "-diagnostics"
             matchingFallbacks += listOf("debug")
         }
         create("jvmProbe") {
@@ -187,7 +217,13 @@ android {
         assets.srcDir(layout.buildDirectory.dir("generated/jvmProbe/assets"))
         jniLibs.srcDir(layout.buildDirectory.dir("generated/jvmProbe/jniLibs"))
     }
-    sourceSets.getByName("managedPreview") {
+    for ((variant, graphics) in listOf("managedPreview" to "clientGraphics", "managedDiagnostics" to "clientGraphicsAsan")) sourceSets.getByName(variant) {
+        if (variant != "managedPreview") {
+            manifest.srcFile("src/managedPreview/AndroidManifest.xml")
+            java.srcDir("src/managedPreview/java")
+            res.srcDir("src/managedPreview/res")
+            assets.srcDir("src/managedPreview/assets")
+        }
         // Reuse the tested installer/environment and diagnostic helpers. The
         // diagnostic Activity is not registered in this variant's manifest.
         java.srcDir("src/jvmProbe/java")
@@ -197,8 +233,8 @@ android {
         assets.srcDir(sqliteAssets)
         assets.srcDir(layout.buildDirectory.dir("generated/managedRuntime/assets"))
         jniLibs.srcDir(layout.buildDirectory.dir("generated/managedRuntime/jniLibs"))
-        assets.srcDir(layout.buildDirectory.dir("generated/clientGraphics/assets"))
-        jniLibs.srcDir(layout.buildDirectory.dir("generated/clientGraphics/jniLibs"))
+        assets.srcDir(layout.buildDirectory.dir("generated/$graphics/assets"))
+        jniLibs.srcDir(layout.buildDirectory.dir("generated/$graphics/jniLibs"))
     }
     packaging {
         jniLibs {
@@ -210,7 +246,8 @@ android {
 
 tasks.named("preBuild").configure { dependsOn(packagePoc) }
 tasks.matching { it.name == "preJvmProbeBuild" }.configureEach { dependsOn(prepareJvmProbe, packageProbe) }
-tasks.matching { it.name == "preManagedPreviewBuild" }.configureEach { dependsOn(prepareManagedRuntime, packageProbe, packageClientCompat, prepareClientGraphics, packageModBytecode, packageServerSqlite) }
+for ((variant, graphics) in listOf("ManagedPreview" to prepareClientGraphics, "ManagedDiagnostics" to prepareDiagnosticGraphics))
+    tasks.matching { it.name == "pre${variant}Build" }.configureEach { dependsOn(prepareManagedRuntime, packageProbe, packageClientCompat, graphics, packageModBytecode, packageServerSqlite) }
 
 dependencies {
     add(modBytecode.name, "org.javassist:javassist:3.30.2-GA")

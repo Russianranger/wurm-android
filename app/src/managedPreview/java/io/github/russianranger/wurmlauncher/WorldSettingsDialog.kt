@@ -12,9 +12,9 @@ object WorldSettingsDialog {
         fun message(text: String) { if (!activity.isDestroyed) Toast.makeText(activity,text,Toast.LENGTH_LONG).show() }
         val accepted=ManagedSession.mutate(app,"Reading world settings") { workspace ->
             val result=runCatching {
-                check(!workspace.recoveryRequired.exists()) { "Recover the interrupted server before editing settings." }
-                val installed=requireNotNull(workspace.imports.current()) { "Import a server runtime first." }
-                require(world in installed.worlds)
+                check(!workspace.recoveryRequired.exists()) { "Check & keep the interrupted world, or restore a checkpoint, before editing settings." }
+                requireNotNull(workspace.imports.current()) { "Import a server runtime first." }
+                require(world in workspace.worlds()) { "Select an available world." }
                 store.read(workspace.ensureWorking { ManagedSession.status("Preparing",it) },world)
             }
             activity.runOnUiThread {

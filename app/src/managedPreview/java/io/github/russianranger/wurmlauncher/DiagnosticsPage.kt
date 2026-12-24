@@ -19,6 +19,7 @@ class DiagnosticsPage(private val activity: Activity, private val audit: (String
     private val clientLogs: TextView
     private val serverLogs: TextView
     private val verbose: CheckBox
+    private val smoothGc: CheckBox
     private val periodicGc: CheckBox
     private val jobProfiling: CheckBox
     private val textBuffers: CheckBox
@@ -42,6 +43,12 @@ class DiagnosticsPage(private val activity: Activity, private val audit: (String
             setOnCheckedChangeListener { _,checked -> prefs.edit().putBoolean("verbose-diagnostics",checked).apply() }
         }
         label("Normal mode keeps errors, startup checks and performance samples. Enable verbose output before starting the client when investigating a problem.")
+        smoothGc=CheckBox(activity).apply {
+            text="Smooth memory cleanup · next client start"; isChecked=prefs.getBoolean(ClientJvmPolicy.PREFERENCE,true)
+            target.addView(this)
+            setOnCheckedChangeListener { _,checked -> prefs.edit().putBoolean(ClientJvmPolicy.PREFERENCE,checked).apply() }
+        }
+        label("Cleans up memory while the game keeps running (G1 collector), instead of freezing it for up to half a second. Turn off to use the Serial collector of earlier versions if the client crashes or runs short of memory.")
         periodicGc=CheckBox(activity).apply {
             text="Skip periodic client cleanup (test)"; isChecked=prefs.getBoolean("skip-periodic-gc",false)
             target.addView(this)
@@ -84,7 +91,7 @@ class DiagnosticsPage(private val activity: Activity, private val audit: (String
         button("Export Server Report") { export(ManagedActivity.EXPORT_REPORT,"wurm-server-report.txt") }
         target=LauncherUi.section(view,"Client tests")
         label("Stop the client before running a test. Normal play does not require these checks.")
-        clientTests += button("Native Memory Startup Test") {
+        if(AppVersion.diagnostics(activity)) clientTests += button("Native Memory Startup Test") {
             activity.startForegroundService(Intent(activity,ClientService::class.java).setAction("native-heap"))
         }
         clientTests += button("JVM Memory Test") {
@@ -124,6 +131,7 @@ class DiagnosticsPage(private val activity: Activity, private val audit: (String
         val client=ClientSession.snapshot()
         val server=ManagedSession.snapshot()
         verbose.isEnabled=!client.busy
+        smoothGc.isEnabled=!client.busy
         periodicGc.isEnabled=!client.busy
         jobProfiling.isEnabled=!client.busy
         clipSnapshots.isEnabled=!client.busy

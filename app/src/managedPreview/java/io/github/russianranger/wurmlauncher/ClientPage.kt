@@ -59,7 +59,7 @@ class ClientPage(private val activity: Activity, private val importClient: () ->
             state.busy -> "${state.phase} · ${state.detail}"
             !hasClient -> "Setup needed · Import your client ZIP below"
             !hasServer -> "Client ready · Import a server on Server for local play"
-            recovery -> "Server recovery needed · Open Server → Backups"
+            recovery -> "The last server session didn't shut down normally · Open Server to check and keep the world"
             state.phase=="Error" -> "Client stopped · ${state.detail}"
             else -> "Ready to play · Server: ${server.phase}"
         })

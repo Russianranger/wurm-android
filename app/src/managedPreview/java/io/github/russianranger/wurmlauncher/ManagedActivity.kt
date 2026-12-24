@@ -42,6 +42,7 @@ class ManagedActivity : Activity() {
     private lateinit var stop: Button
     private lateinit var restart: Button
     private lateinit var force: Button
+    private lateinit var keep: Button
     private val idleButtons = mutableListOf<Button>()
     private var generation: String? = null
     private var knownWorlds = emptyList<String>()
@@ -77,9 +78,11 @@ class ManagedActivity : Activity() {
         addPage(page)
         clientPage=ClientPage(this) { document(Intent.ACTION_OPEN_DOCUMENT,"*/*","",IMPORT_CLIENT) }
         addPage(clientPage.view)
-        modsPage=ModsPage(this) { side ->
-            document(Intent.ACTION_OPEN_DOCUMENT,"*/*","",if(side=="server") IMPORT_SERVER_MOD else IMPORT_CLIENT_MOD)
+        modsPage=ModsPage(this) { side,update ->
+            document(Intent.ACTION_OPEN_DOCUMENT,"*/*","",if(update) (if(side=="server") UPDATE_SERVER_MOD else UPDATE_CLIENT_MOD)
+                else if(side=="server") IMPORT_SERVER_MOD else IMPORT_CLIENT_MOD)
         }
+        savedInstanceState?.let(modsPage::restore)
         addPage(modsPage.view)
         diagnosticsPage=DiagnosticsPage(this, { audit(it) }, { request, name ->
             document(Intent.ACTION_CREATE_DOCUMENT,if(request==EXPORT_SUPPORT) "application/zip" else "text/plain",name,request)
@@ -107,6 +110,11 @@ class ManagedActivity : Activity() {
             startForegroundService(Intent(this, ManagedServerService::class.java).setAction(ManagedServerService.START))
         }
         stop = button("Save & stop server") { ManagedSession.stop() }
+        keep = button("Check & keep current world") {
+            AlertDialog.Builder(this).setTitle("Keep the current world?")
+                .setMessage("The last session ended without a confirmed save, so its final moments may be missing. Every database is checked first, on separate copies. If anything is damaged, nothing changes and you can restore a checkpoint instead. The checkpoint from before that session stays available either way.")
+                .setPositiveButton("Check & keep") { _, _ -> audit(ManagedServerService.KEEP_WORLD) }.setNegativeButton("Cancel",null).show()
+        }
         val primary=page
         page=LauncherUi.section(primary,"World & server settings")
         idleButtons += button("World gameplay settings") {
@@ -118,7 +126,7 @@ class ManagedActivity : Activity() {
         label("Prepare the supported original WurmServerLauncher ZIP or import a stopped Thor server export. Android dependencies and compatibility are supplied automatically, offline. For a complete app backup, use Backups & migration below.")
         idleButtons += button("Prepare / import server ZIP") {
             AlertDialog.Builder(this).setTitle("Prepare supported server runtime")
-                .setMessage("Choose the supported original WurmServerLauncher ZIP or a stopped Thor export, with server.jar, common.jar, lib/ and a world. The original desktop dist/ layout is supported. The app supplies Android dependencies and prepares compatibility before the first launch. Game JARs, maps and databases are preserved in a private copy. Missing desktop database paths are adjusted to the included world. Unknown game versions are rejected. Free storage: ${filesDir.usableSpace/1024/1024} MiB; the working copy and checkpoint need additional space.")
+                .setMessage((if (generation==null) "" else "This replaces the server and world in this app. The current world is saved as a checkpoint first.\n\n")+"Choose the supported original WurmServerLauncher ZIP or a stopped Thor export, with server.jar, common.jar, lib/ and a world. The original desktop dist/ layout is supported. The app supplies Android dependencies and prepares compatibility before the first launch. Game JARs, maps and databases are preserved in a private copy. Missing desktop database paths are adjusted to the included world. Unknown game versions are rejected. Free storage: ${filesDir.usableSpace/1024/1024} MiB; the working copy and checkpoint need additional space.")
                 .setPositiveButton("Choose ZIP") { _, _ -> document(Intent.ACTION_OPEN_DOCUMENT,"*/*","",IMPORT) }
                 .setNegativeButton("Cancel",null).show()
         }
@@ -126,18 +134,23 @@ class ManagedActivity : Activity() {
         button("Backups & migration") { saveWorld(); startActivity(Intent(this,BackupActivity::class.java)) }
         page=LauncherUi.section(primary,"Server exports & recovery")
         idleButtons += button("Export working server ZIP") { document(Intent.ACTION_CREATE_DOCUMENT,"application/zip","wurm-working-runtime.zip",EXPORT_WORKING) }
-        idleButtons += button("Export before-start checkpoint ZIP") { document(Intent.ACTION_CREATE_DOCUMENT,"application/zip","wurm-before-start.zip",EXPORT_CHECKPOINT) }
-        idleButtons += button("Restore before-start checkpoint") { restore(false) }
-        idleButtons += button("Restore original import") { restore(true) }
+        idleButtons += button("Export a checkpoint ZIP") { chooseCheckpoint("Export which checkpoint?") { chosen ->
+            exportCheckpoint=chosen.file.name
+            document(Intent.ACTION_CREATE_DOCUMENT,"application/zip","wurm-checkpoint.zip",EXPORT_CHECKPOINT)
+        } }
+        idleButtons += button("Restore a checkpoint") { chooseCheckpoint("Restore which checkpoint?") { restore(it) } }
+        idleButtons += button("Restore original import") { restore(null) }
+        label("Each server start saves a checkpoint of the world first. The last ${ManagedWorkspace.KEEP_CHECKPOINTS} are kept, and the newest one that followed a normal shutdown is never replaced by later interrupted sessions.")
         page=LauncherUi.section(primary,"Advanced session controls")
         restart=button("Save & restart server") { ManagedSession.stop(restart=true) }
         force=button("Force stop server") {
             AlertDialog.Builder(this).setTitle("Force stop the server?")
-                .setMessage("Unsaved world changes can be lost. The original import and before-start checkpoint remain available.")
+                .setMessage("Unsaved world changes can be lost. Afterwards you can check and keep the current world, or restore a checkpoint.")
                 .setPositiveButton("Force stop") { _,_->ManagedSession.forceStop() }.setNegativeButton("Cancel",null).show()
         }
         page=primary
         render()
+        exportCheckpoint=savedInstanceState?.getString("export-checkpoint")
         val initial=savedInstanceState?.getInt("tab") ?: intent.getIntExtra("tab",navigationPrefs.getInt("tab",CLIENT))
         savedInstanceState?.let { state -> scrollOffsets.indices.forEach { index ->
             scrollOffsets[index]=state.getInt("scroll-$index")
@@ -169,6 +182,8 @@ class ManagedActivity : Activity() {
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); selectTab(intent.getIntExtra("tab",navigationPrefs.getInt("tab",CLIENT))) }
     override fun onSaveInstanceState(out: Bundle) {
         out.putInt("tab",selectedTab)
+        out.putString("export-checkpoint",exportCheckpoint)
+        modsPage.save(out)
         scrollOffsets[selectedTab]=pages[selectedTab].scrollY
         scrollOffsets.indices.forEach { index -> out.putInt("scroll-$index",scrollOffsets[index]) }
         super.onSaveInstanceState(out)
@@ -183,21 +198,23 @@ class ManagedActivity : Activity() {
 
     private fun worldReport(): String {
         val workspace = ManagedSession.workspace(this)
-        return ManagedWorldReport.read(workspace.worldReport, workspace.working(),
+        return ManagedWorldReport.read(workspace.worldReport, runCatching { workspace.working() }.getOrNull(),
             worlds.selectedItem as? String ?: prefs.getString("world", "Adventure"))
     }
 
     private fun render() {
         val state = ManagedSession.snapshot(includeLog=false)
-        val recovery = ManagedSession.workspace(this).recoveryRequired.exists()
+        val workspace = ManagedSession.workspace(this)
+        val recovery = workspace.recoveryRequired.exists()
         val text = (OperationGate.recoveryError ?: state.phase) + (if (state.phase=="Error") ": ${state.detail}" else "") + if (!state.busy && recovery)
-            "\nRecovery needed: export current files/logs, then restore the checkpoint or original before another Start." else ""
+            "\nThe last session didn't shut down normally. Choose Check & keep current world, or restore a checkpoint under Server exports & recovery." else ""
         if (status.text.toString()!=text) status.text=text
-        val installed = runCatching { ManagedSession.workspace(this).imports.current() }.getOrNull()
-        if (installed?.generation != generation) {
+        val installed = runCatching { workspace.imports.current() }.getOrNull()
+        val current = installed?.let { it.generation + ":" + runCatching { workspace.working()?.name }.getOrNull() }
+        if (current != generation) {
             saveWorld()
-            generation = installed?.generation
-            knownWorlds = installed?.worlds.orEmpty()
+            generation = current
+            knownWorlds = runCatching { workspace.worlds() }.getOrElse { installed?.worlds.orEmpty() }
             worlds.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, knownWorlds)
             val selected = prefs.getString("world", "Adventure")
             worlds.setSelection(knownWorlds.indexOf(selected).coerceAtLeast(0))
@@ -206,6 +223,8 @@ class ManagedActivity : Activity() {
         worlds.isEnabled = !state.busy && installed != null
         start.isEnabled = !state.busy && installed != null && !recovery && !OperationGate.maintenance && OperationGate.recoveryError==null
         start.visibility=if(ManagedSession.ownsServer()) View.GONE else View.VISIBLE
+        keep.visibility=if(recovery && !ManagedSession.ownsServer()) View.VISIBLE else View.GONE
+        keep.isEnabled=!state.busy && installed != null && !OperationGate.maintenance && OperationGate.recoveryError==null
         stop.visibility=if(ManagedSession.ownsServer()) View.VISIBLE else View.GONE
         stop.isEnabled = ManagedSession.ownsServer() && state.phase != "Stopping"
         restart.isEnabled = ManagedSession.ownsServer() && state.phase == "Running"
@@ -236,14 +255,25 @@ class ManagedActivity : Activity() {
         } }
         dialog.show()
     }
-    private fun restore(original: Boolean) {
-        AlertDialog.Builder(this).setTitle(if (original) "Restore original import?" else "Restore before-start checkpoint?")
-            .setMessage("This replaces the stopped working copy. Export it first if you need its current changes. The original import and saved checkpoint remain available.")
+    private var exportCheckpoint: String? = null
+    private fun describe(checkpoint: ManagedWorkspace.Checkpoint): String =
+        java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM,java.text.DateFormat.SHORT).format(java.util.Date.from(checkpoint.savedAt)) +
+            " · ${checkpoint.file.length()/1024/1024} MiB" + if (checkpoint.confirmed) "" else "\nWorld kept after an interrupted session"
+    private fun chooseCheckpoint(title: String, chosen: (ManagedWorkspace.Checkpoint) -> Unit) {
+        val available=ManagedSession.workspace(this).checkpoints()
+        if (available.isEmpty()) { toast("No checkpoint yet. Each server start saves one first."); return }
+        AlertDialog.Builder(this).setTitle(title).setItems(available.map(::describe).toTypedArray()) { _, index -> chosen(available[index]) }
+            .setNegativeButton("Cancel",null).show()
+    }
+    /** Null restores the original import. */
+    private fun restore(checkpoint: ManagedWorkspace.Checkpoint?) {
+        AlertDialog.Builder(this).setTitle(if (checkpoint==null) "Restore original import?" else "Restore this checkpoint?")
+            .setMessage((checkpoint?.let { "World as it was before the server start on ${describe(it)}\n\n" }.orEmpty())+"This replaces the current world. Export it first if you need its current changes. The original import and saved checkpoints remain available.")
             .setPositiveButton("Restore") { _, _ ->
                 val app = applicationContext
                 if (!ManagedSession.mutate(app, "Restoring") { workspace ->
-                    if (original) workspace.restoreOriginal { ManagedSession.status("Restoring", it) }
-                    else workspace.restoreCheckpoint(app.assets.open("wurm-arm64-poc.jar").use { it.readBytes() }) { ManagedSession.status("Restoring", it) }
+                    if (checkpoint==null) workspace.restoreOriginal { ManagedSession.status("Restoring", it) }
+                    else workspace.restoreCheckpoint(app.assets.open("wurm-arm64-poc.jar").use { it.readBytes() },checkpoint) { ManagedSession.status("Restoring", it) }
                 }) toast("Stop the active operation first.")
             }.setNegativeButton("Cancel", null).show()
     }
@@ -268,6 +298,10 @@ class ManagedActivity : Activity() {
             modsPage.importZip(if(requestCode==IMPORT_SERVER_MOD) "server" else "client",uri)
             return
         }
+        if(requestCode==UPDATE_SERVER_MOD || requestCode==UPDATE_CLIENT_MOD) {
+            modsPage.updateZip(if(requestCode==UPDATE_SERVER_MOD) "server" else "client",uri)
+            return
+        }
         if (requestCode == IMPORT_CLIENT) {
             runCatching { contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             startForegroundService(Intent(this,ClientService::class.java).setAction("import").setData(uri))
@@ -281,7 +315,7 @@ class ManagedActivity : Activity() {
                     it.write(when (requestCode) {
                         EXPORT_CLIENT -> ClientSession.report(app)
                         EXPORT_REPORT -> ManagedSession.report(app)
-                        EXPORT_WORLD_REPORT -> ManagedWorldReport.read(workspace.worldReport, workspace.working(), selectedWorld)
+                        EXPORT_WORLD_REPORT -> ManagedWorldReport.read(workspace.worldReport, runCatching { workspace.working() }.getOrNull(), selectedWorld)
                         else -> workspace.storageReport()
                     })
                 } }
@@ -290,19 +324,18 @@ class ManagedActivity : Activity() {
             return
         }
         if (requestCode !in listOf(IMPORT,EXPORT_WORKING,EXPORT_CHECKPOINT)) return
+        val checkpointName = exportCheckpoint
         val accepted = ManagedSession.mutate(app, if (requestCode == IMPORT) "Importing" else "Exporting") { workspace ->
             when (requestCode) {
                 IMPORT -> {
-                    check(workspace.imports.current() == null) { "This preview retains one original import. Export/restore your working copy; replacing the original is not enabled." }
                     val poc = app.assets.open("wurm-arm64-poc.jar").use { it.readBytes() }
                     requireNotNull(app.contentResolver.openInputStream(uri)).use { input ->
                         val preparation=ServerRuntimePreparation(openAsset = { name -> app.assets.open(name) })
-                        workspace.imports.importPreparedZip(input, poc,
+                        workspace.importRuntime(input, poc,
                             { root -> preparation.prepare(root) { ManagedSession.status("Importing",it) } }) {
                             ManagedSession.status("Importing", it)
                         }
                     }
-                    workspace.ensureWorking { ManagedSession.status("Importing", it) }
                 }
                 EXPORT_WORKING -> {
                     val root = requireNotNull(workspace.working()) { "No working copy yet." }
@@ -311,8 +344,8 @@ class ManagedActivity : Activity() {
                     }
                 }
                 EXPORT_CHECKPOINT -> {
-                    check(workspace.checkpoint.isFile) { "No checkpoint yet. Start creates it after Java/SQLite preflight passes." }
-                    workspace.checkpoint.inputStream().use { input ->
+                    val chosen = requireNotNull(workspace.checkpoints().firstOrNull { it.file.name == checkpointName }) { "That checkpoint is no longer available. Choose again." }
+                    chosen.file.inputStream().use { input ->
                         requireNotNull(app.contentResolver.openOutputStream(uri, "wt")).use { input.copyTo(it) }
                     }
                 }
@@ -338,6 +371,8 @@ class ManagedActivity : Activity() {
         const val DIAGNOSTICS=3
         private const val IMPORT_SERVER_MOD=12
         private const val IMPORT_CLIENT_MOD=13
+        private const val UPDATE_SERVER_MOD=14
+        private const val UPDATE_CLIENT_MOD=15
         private const val IMPORT_CLIENT=10
         const val EXPORT_CLIENT=11
         fun tabIntent(context: Context,tab: Int)=Intent(context,ManagedActivity::class.java)

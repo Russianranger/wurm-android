@@ -31,7 +31,7 @@ with log.open('w') as out:
         while '[window] WINDOW_FRAME sequence=1 ' not in log.read_text():
             if child.poll() is not None or time.monotonic()>deadline: raise AssertionError(log.read_text()[-8000:])
             time.sleep(.05)
-        data=(host/'window.bin').read_bytes()
+        data=max((path.read_bytes() for path in host.glob('window.bin.[0-2]')),key=lambda frame: frame[16:20])
         magic,version,width,height,sequence=struct.unpack('>5i',data[:20])
         assert (magic,version,width,height)==(0x57554746,3,640,360) and sequence>0
         raw=data[36:]

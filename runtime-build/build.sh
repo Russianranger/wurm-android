@@ -2,6 +2,9 @@
 # Run from a fresh Ubuntu 22.04 directory, with a JDK 17 boot JDK on PATH.
 set -euo pipefail
 recipe_dir=$(cd "$(dirname "$0")" && pwd)
+# Beside this script in a published recipe, in scripts/ in the repository.
+page_check=$recipe_dir/check-elf-pages.py
+test -f "$page_check" || page_check=$recipe_dir/../scripts/check-elf-pages.py
 work_dir=${1:?Usage: bash runtime-build/build.sh EMPTY_BUILD_DIRECTORY}
 mkdir -p "$work_dir"
 cd "$work_dir"
@@ -34,6 +37,9 @@ git -C openjdk apply "$recipe_dir/android-17.0.20.patch"
 export TARGET=aarch64-linux-android TARGET_JDK=aarch64 NDK_PREBUILT_ARCH=aarch64
 export BUILD_FREETYPE_VERSION=2.10.0 JDK_DEBUG_LEVEL=release JVM_VARIANTS=server
 chmod +x android-wrapped-clang android-wrapped-clang++
+# Newer phones use 16 KB memory pages and refuse libraries linked for 4 KB ones; the result still
+# runs on 4 KB phones. The helpers below source this file again, so the flags must be in it.
+echo 'export LDFLAGS="$LDFLAGS -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"' >> set_devkit_path.sh
 bash make_toolchain.sh
 # The upstream helper predates nounset; source its environment explicitly.
 source set_devkit_path.sh
@@ -65,9 +71,10 @@ cd ..
 # Use the host jlink to create the ARM64 JRE from the just-built target jmods.
 bash remove_jdk_debug_info.sh
 "$STRIP" --strip-debug jreout/lib/*.so jreout/lib/server/*.so
+python3 "$page_check" jreout/lib jreout/lib/jspawnhelper jreout/lib/jexec
 mkdir -p "$work_dir/dist"
 tar -cJf "$work_dir/dist/android-jre17.0.20-arm64.tar.xz" -C jreout .
 cp "$work_dir/"*-source.tar.gz "$work_dir/dist/"
-cp "$recipe_dir/android-17.0.20.patch" "$recipe_dir/build.sh" "$recipe_dir/README.md" "$work_dir/dist/"
+cp "$recipe_dir/android-17.0.20.patch" "$recipe_dir/build.sh" "$recipe_dir/README.md" "$page_check" "$work_dir/dist/"
 cd "$work_dir/dist"
 sha256sum ./* > SHA256SUMS

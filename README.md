@@ -2,7 +2,13 @@
 
 **Continuing this project in a new chat? Read [the maintained handoff](docs/HANDOFF.md) first.**
 
-**Current branch test: 0.10.51 — inventory allocation and background frame delivery.**
+**Current version: 0.11.0 — one permanent app, safer worlds.** Later versions install over
+it and keep your data. Moving from 0.10.53 needs one last backup and restore.
+[Release notes and how to move](docs/RELEASE_0_11_0.md).
+[Signing and releasing](docs/SIGNING.md). [Maintained handoff](docs/HANDOFF.md).
+Not yet tested on a device.
+
+**Previous test: 0.10.51 — inventory allocation and background frame delivery.**
 
 Inventory numeric alignment now reuses its matcher; the focused host check
 allocates 93.75% less. A bounded background publisher lets frame delivery overlap
@@ -240,7 +246,7 @@ Import a complete ZIP of your **stopped, working, SQLite-patched** runtime from
 Downloads. Game files are copied unchanged into private storage; the app supplies
 the tracked POC JAR. The managed preview requires the known Thor JAR hashes and
 does not patch stock Wurm files. Keep the ZIP and exported working copies. The
-managed package retains one original import; replacing it is not enabled.
+managed package retains one original import. Since 0.11.0 a new import can replace it.
 
 The [0.2.0 import-only APK](https://github.com/Russianranger/wurm-android/releases/tag/v0.2.0-import-preview)
 and [0.3.2 diagnostic APK](https://github.com/Russianranger/wurm-android/releases/tag/v0.3.2-jvm-probe)

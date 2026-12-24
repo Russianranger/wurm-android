@@ -2,6 +2,7 @@
 from pathlib import Path
 import os
 import resource
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -49,6 +50,24 @@ class NativeHeapCheckTest(unittest.TestCase):
                 if instrumented:
                     self.assertIn("HEAP_ASAN_THREADS_READY", result.stdout)
                 self.assertNotIn("HEAP_TAGGING_OFF", result.stdout+result.stderr)
+
+    def test_normal_build_needs_no_sanitizer_and_never_claims_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, binary = Path(tmp)/"probe.c", Path(tmp)/"probe"
+            source.write_text('#include "wurm_heap_check.h"\nint main(void) { return wurm_heap_check_ready() ? 0 : 78; }\n')
+            include = "-I"+str(ROOT/"graphics-compat/native")
+            # Host Clang may lack its sanitizer headers. The NDK, also Clang, always has them.
+            header = Path(tmp)/"fallback/sanitizer/asan_interface.h"
+            header.parent.mkdir(parents=True); header.write_text("int __asan_address_is_poisoned(void const volatile *);\n")
+            for flags in ([], ["-fsanitize=address"]):
+                for compiler in filter(shutil.which, ("gcc", "clang")):
+                    macros = subprocess.check_output([compiler, "-std=c11", *flags, include, "-idirafter", str(header.parents[1]), "-dM", "-E", str(source)], text=True)
+                    self.assertEqual("#define WURM_ASAN 1" in macros, bool(flags), compiler)
+                strict = [] if flags else ["-Wall", "-Wextra", "-Werror"] # GCC misreads the check's uninitialized payload.
+                subprocess.run(["gcc", "-std=c11", "-O2", *strict, *flags, include, str(source), "-o", str(binary)], check=True)
+                result = subprocess.run([str(binary)], capture_output=True, text=True, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
+                self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+                self.assertEqual("ASAN_READY" in result.stderr, bool(flags))
 
     def test_sanitizer_startup_and_invalid_write_report(self):
         with tempfile.TemporaryDirectory() as tmp:

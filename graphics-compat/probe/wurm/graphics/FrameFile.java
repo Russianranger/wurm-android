@@ -7,6 +7,13 @@ import java.nio.file.*;
 /** Bounded, atomic frame shared with Android; no native handles cross processes. */
 public final class FrameFile {
     public static final int MAGIC = 0x57554746;
+    /** Names a window's frames rotate through. Renaming over the previous frame makes ext4 write
+     * every frame to flash at once (about 220 MB/s at 720p and 60 FPS). A name that was removed
+     * first carries no such rule, so a frame is dropped from memory long before it would be stored. */
+    public static final int ROTATION = 3;
+    public static Path rotated(Path base, int sequence) {
+        return base.resolveSibling(base.getFileName()+"."+Math.floorMod(sequence, ROTATION));
+    }
     /** V3 is raw RGBA/bottom-up. Android copies it directly and flips only while drawing. */
     public static void writeRgba(Path target, int width, int height, int sequence, ByteBuffer rgba,
                                  int cursorX, int cursorY, boolean visible, int applied) throws IOException {
@@ -25,15 +32,20 @@ public final class FrameFile {
             Files.move(pending,target,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
         } finally { Files.deleteIfExists(pending); }
     }
-    /** One owned publisher per window. Reuses metadata and view buffers across frames. */
+    /** One owned publisher per window. Reuses metadata and view buffers across frames. A reader
+     * finds the newest of the rotated names; each file is complete and never changes afterwards. */
     public static final class RawWriter implements AutoCloseable {
         private final Thread owner=Thread.currentThread();
-        private final Path target,pending;
+        private final Path pending;
+        private final Path[] names=new Path[ROTATION];
         private static final java.util.Set<StandardOpenOption> OPTIONS=java.util.Set.of(
             StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING,StandardOpenOption.WRITE);
-        private static final CopyOption[] MOVE={StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING};
+        private static final CopyOption[] MOVE={StandardCopyOption.ATOMIC_MOVE};
         private ByteBuffer header=ByteBuffer.allocateDirect(36),source,view;
-        public RawWriter(Path target) {this.target=target;pending=target.resolveSibling(target.getFileName()+".pending");}
+        public RawWriter(Path base) {
+            pending=base.resolveSibling(base.getFileName()+".pending");
+            for(int i=0;i<ROTATION;i++)names[i]=rotated(base,i);
+        }
         private void owned() {if(Thread.currentThread()!=owner||header==null)throw new IllegalStateException("Frame writer is closed or not owned");}
         public void write(int width,int height,int sequence,ByteBuffer rgba,int x,int y,boolean visible,int applied)throws IOException {
             owned();
@@ -44,13 +56,17 @@ public final class FrameFile {
             view.clear().limit(rgba.limit()).position(rgba.position());
             header.clear();header.putInt(MAGIC).putInt(3).putInt(width).putInt(height).putInt(sequence)
                 .putInt(x).putInt(y).putInt(visible?1:0).putInt(applied).flip();
+            Path name=names[sequence%ROTATION];
+            boolean published=false;
             try {
                 try(var channel=java.nio.channels.FileChannel.open(pending,OPTIONS)) {
                     while(header.hasRemaining())channel.write(header);
                     while(view.hasRemaining())channel.write(view);
                 }
-                Files.move(pending,target,MOVE);
-            } finally {Files.deleteIfExists(pending);}
+                // The oldest frame. Two newer ones stay available, and an open reader keeps this one.
+                Files.deleteIfExists(name);
+                Files.move(pending,name,MOVE);published=true;
+            } finally {if(!published)Files.deleteIfExists(pending);}
         }
         public void close() {owned();source=null;view=null;header=null;}
     }

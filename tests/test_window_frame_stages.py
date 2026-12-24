@@ -32,8 +32,8 @@ public class WindowCheck{
  static void check(boolean b){if(!b)throw new AssertionError();}
  static void set(String key,long value)throws Exception{var f=WindowBackend.class.getDeclaredField(key);f.setAccessible(true);f.setLong(null,value);}
  static long get(String key)throws Exception{var f=WindowBackend.class.getDeclaredField(key);f.setAccessible(true);return f.getLong(null);}
- static void delivered(Path path,int sequence)throws Exception{
-  long deadline=System.nanoTime()+5_000_000_000L;
+ static void delivered(Path base,int sequence)throws Exception{
+  Path path=FrameFile.rotated(base,sequence);long deadline=System.nanoTime()+5_000_000_000L;
   while(System.nanoTime()<deadline){if(Files.exists(path)&&ByteBuffer.wrap(Files.readAllBytes(path)).getInt(16)==sequence)return;Thread.sleep(1);}
   throw new AssertionError("frame not delivered");
  }
@@ -42,11 +42,11 @@ public class WindowCheck{
   Path path=Path.of(args[0]);System.setProperty("wurm.graphics.frame",path.toString());System.setProperty("wurm.graphics.fps","60");
   WindowBackend.open(16,16);set("statsStart",System.nanoTime()-6_000_000_000L);set("previousEnd",System.nanoTime()-20_000_000L);
   WindowBackend.swap();packed();check(GL11.finishes==0&&GL11.reads==1&&NativeEgl.swaps==1);
-  delivered(path,1);byte[] saved=Files.readAllBytes(path);var header=ByteBuffer.wrap(saved);check(header.getInt()==0x57554746&&header.getInt()==3&&header.getInt()==16&&header.getInt()==16&&header.getInt()==1&&header.getInt()==3&&header.getInt()==4&&header.getInt()==1&&header.getInt()==17);
+  delivered(path,1);Path base=path;path=FrameFile.rotated(base,1);byte[] saved=Files.readAllBytes(path);var header=ByteBuffer.wrap(saved);check(header.getInt()==0x57554746&&header.getInt()==3&&header.getInt()==16&&header.getInt()==16&&header.getInt()==1&&header.getInt()==3&&header.getInt()==4&&header.getInt()==1&&header.getInt()==17);
   check(saved.length==1060);for(int i=0;i<1024;i++)check(saved[36+i]==(byte)(i*13));
   GL11.fail=true;try{WindowBackend.swap();throw new AssertionError();}catch(IllegalStateException expected){check(expected.getMessage().equals("read failure"));}packed();check(Arrays.equals(saved,Files.readAllBytes(path)));GL11.fail=false;
   NativeEgl.error=7;try{WindowBackend.swap();throw new AssertionError();}catch(IllegalStateException expected){check(expected.getMessage().contains("FRAME_READBACK_ERROR"));}packed();check(Arrays.equals(saved,Files.readAllBytes(path)));NativeEgl.error=0;
-  WindowBackend.resize(32,16);check(get("previousEnd")==0&&get("published")==0);WindowBackend.swap();packed();delivered(path,2);check(Files.size(path)==36+32*16*4);check(GL11.finishes==0);
+  WindowBackend.resize(32,16);check(get("previousEnd")==0&&get("published")==0);WindowBackend.swap();packed();delivered(base,2);check(Files.size(FrameFile.rotated(base,2))==36+32*16*4&&Arrays.equals(saved,Files.readAllBytes(path)));check(GL11.finishes==0);
   var f=WindowBackend.class.getDeclaredField("events");f.setAccessible(true);((java.util.Queue<String>)f.get(null)).add("FPS 30");WindowBackend.poll();check(get("previousEnd")==0&&get("published")==0);
   WindowBackend.close();check(GL11.finishes==1);System.out.println("WINDOW_STAGES_PASS");
  }}'''

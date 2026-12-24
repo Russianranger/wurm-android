@@ -1,11 +1,14 @@
 name: Android Java 17.0.20
 on:
   push:
-    branches: [main]
+    branches: [main, mod-launcher-test]
     paths: ['runtime-build/build.sh', 'runtime-build/*.patch', '.github/workflows/runtime.yml']
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  # Published runtimes never change. Use the next number for every new build.
+  RUNTIME_TAG: runtime-17.0.20-android-2
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -21,7 +24,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if test "$GITHUB_EVENT_NAME" = push && gh release view runtime-17.0.20-android-1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if test "$GITHUB_EVENT_NAME" = push && gh release view "$RUNTIME_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo 'exists=true' >> "$GITHUB_OUTPUT"
           fi
       - name: Install cross-build dependencies
@@ -50,7 +53,7 @@ jobs:
           if-no-files-found: ignore
   publish:
     needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && !github.event.repository.fork
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -60,9 +63,14 @@ jobs:
       GH_REPO: ${{ github.repository }}
     steps:
       - run: |
-          tag=runtime-17.0.20-android-1
-          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
+          if gh release view "$RUNTIME_TAG" >/dev/null 2>&1; then exit 0; fi
           gh run download "$GITHUB_RUN_ID" --name android-java17.0.20 --dir dist
-          gh release create "$tag" --target "$GITHUB_SHA" --prerelease \
-            --title 'Android OpenJDK 17.0.20 ARM64 — source build 1' \
+          archive=android-jre17.0.20-arm64.tar.xz
+          # Ready to replace runtime-build/runtime.json, which selects the runtime the app packages.
+          jq -n --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RUNTIME_TAG/$archive" \
+            --arg sha "$(sha256sum "dist/$archive" | cut -d' ' -f1)" --arg recipe "$GITHUB_SHA" --argjson run "$GITHUB_RUN_ID" \
+            '{url: $url, sha256: $sha, sourceCommit: "8cbbca61432426a3441aa08838d930ef954ea1ba", recipeCommit: $recipe, workflowRun: $run, javaVersion: "17.0.20", pageAlignment: 16384}' > dist/runtime.json
+          { echo 'To use the new runtime, replace the contents of runtime-build/runtime.json with:'; sed 's/^/    /' dist/runtime.json; } >> "$GITHUB_STEP_SUMMARY"
+          gh release create "$RUNTIME_TAG" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title 'Android OpenJDK 17.0.20 ARM64 - source build 2 (16 KB pages)' \
             --notes-file dist/README.md dist/*

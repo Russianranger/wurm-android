@@ -21,10 +21,11 @@ CHECK='''package wurm.graphics;import java.nio.*;import java.nio.file.*;import j
 public class PipelineCheck{
  static void check(boolean b){if(!b)throw new AssertionError();}
  static void delivered(Path p,int seq,int w,int x,int y,int v,int a)throws Exception{
-  WindowCheck.delivered(p,seq);byte[] saved=Files.readAllBytes(p);var h=ByteBuffer.wrap(saved);
+  WindowCheck.delivered(p,seq);byte[] saved=Files.readAllBytes(FrameFile.rotated(p,seq));var h=ByteBuffer.wrap(saved);
   check(h.getInt(8)==w&&h.getInt(12)==16&&h.getInt(20)==x&&h.getInt(24)==y&&h.getInt(28)==v&&h.getInt(32)==a);
   check(saved.length==36+w*16*4);for(int i=36;i<saved.length;i++)check(saved[i]==(byte)((i-36)*13+seq));
  }
+ static boolean published(Path p){for(int i=0;i<FrameFile.ROTATION;i++)if(Files.exists(FrameFile.rotated(p,i)))return true;return Files.exists(p);}
  public static void main(String[] args)throws Exception{
   Path p=Path.of(args[0]);System.setProperty("wurm.graphics.frame",p.toString());System.setProperty("wurm.graphics.fps","60");
   WindowBackend.open(16,16);
@@ -33,11 +34,11 @@ public class PipelineCheck{
    if(args[1].equals("issue"))NativeEgl.failIssue=true;
    else {WindowBackend.swap();NativeEgl.failCollect=true;}
    try{WindowBackend.swap();throw new AssertionError();}catch(IllegalStateException e){check(e.getMessage().equals(args[1]+" failure"));}
-   WindowCheck.packed();check(!Files.exists(p));
+   WindowCheck.packed();check(!published(p));
    try{WindowBackend.close();}catch(IllegalStateException e){check(args[1].equals("collect"));}
    check(NativeEgl.closed==1);System.out.println("PIPELINE_FAILURE_PASS");return;
   }
-  WindowBackend.swap();WindowCheck.packed();check(!Files.exists(p));
+  WindowBackend.swap();WindowCheck.packed();check(!published(p));
   check(phases.equals(Arrays.asList(1,2,3,4,5,6,7,8,0)));phases.clear();
   WindowInput.px=8;WindowInput.py=9;WindowInput.visible=false;WindowInput.input=24;
   WindowBackend.swap();WindowCheck.packed();delivered(p,1,16,3,4,1,17);

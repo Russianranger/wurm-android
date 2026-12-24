@@ -3,7 +3,6 @@ package io.github.russianranger.wurmlauncher
 import java.io.File
 import java.io.InputStream
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption.*
 import java.util.Properties
 import java.util.UUID
 import java.util.zip.ZipFile
@@ -27,11 +26,17 @@ class ClientStore(val home: File, private val limit: Long = 32L * 1024 * 1024 * 
         return Installed(id, root, jars, jars.associateWith { p.getProperty("sha.$it") }, File(generation, "inventory.txt").readText())
     }
 
+    /** Call under the client lock. */
+    fun repairPointer(): Boolean = DurableFiles.repairPointer(File(home, "current"),
+        home.listFiles().orEmpty().filter { it.name.matches(Regex("[a-f0-9-]{36}")) && File(it, "identity.properties").isFile })
+
     /** Caller owns client operation and lock. An interrupted/failed import cannot replace current. */
     fun importZip(input: InputStream, progress: (String) -> Unit): Installed {
         check(home.isDirectory || home.mkdirs())
-        val active = current()?.id
-        home.listFiles().orEmpty().filter { it.isDirectory && it.name != active && it.name.matches(Regex("[a-f0-9-]{36}(\\.pending)?")) }
+        repairPointer()
+        val active = runCatching { current() }
+        // A damaged pointer must not block importing again, or let cleanup guess which import was active.
+        if (active.isSuccess) home.listFiles().orEmpty().filter { it.isDirectory && it.name != active.getOrNull()?.id && it.name.matches(Regex("[a-f0-9-]{36}(\\.pending)?")) }
             .forEach { it.deleteRecursively() }
         val id = UUID.randomUUID().toString()
         val stage = File(home, "$id.pending")
@@ -112,9 +117,10 @@ class ClientStore(val home: File, private val limit: Long = 32L * 1024 * 1024 * 
             }
             File(stage, "identity.properties").outputStream().use { p.store(it, "Client import identity") }
             File(stage, "inventory.txt").writeText(inventory)
-            Files.move(stage.toPath(), target.toPath(), ATOMIC_MOVE)
-            val pending = File(home, "current.pending").apply { writeText(id) }
-            Files.move(pending.toPath(), File(home, "current").toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+            progress("Saving imported files to storage…")
+            DurableFiles.syncTree(stage)
+            DurableFiles.publish(stage, target)
+            DurableFiles.write(File(home, "current"), id)
             committed = true
             return requireNotNull(current())
         } finally { stage.deleteRecursively(); if (!committed) target.deleteRecursively() }

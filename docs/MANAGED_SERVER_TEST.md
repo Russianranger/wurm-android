@@ -145,9 +145,9 @@ operation exclusion, world arguments, native lock ownership/release and the
 reflection control adapter using handwritten fake APIs. The full Kotlin sources
 also compile against Android API34. These are not physical Wurm acceptance tests.
 
-Development signing remains ephemeral. This separate package protects your old
-apps, but it is not a live-world migration promise. Establish a durable signing
-key and upgrade/export flow before keeping long-lived worlds here.
+Local and pull-request builds are signed with a throwaway key and install as a
+separate preview app. Releases since 0.11.0 use one permanent key and app ID, so
+they update in place; see [SIGNING.md](SIGNING.md).
 
 ## File-change inventory
 

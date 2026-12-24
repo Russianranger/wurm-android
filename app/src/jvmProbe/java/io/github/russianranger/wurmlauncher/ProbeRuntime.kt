@@ -22,7 +22,13 @@ object ProbeRuntime {
             require(ProbeInputs.sha256(File(nativeDir, name)) == pins.getString(name)) { "Installed native checksum mismatch: $name" }
         }
         val home = File(context.filesDir, id)
-        if (!File(home, ".complete").isFile) {
+        removeOlder(context.filesDir, home)
+        val modules = File(home, "lib/modules")
+        fun intact() = File(home, ".complete").isFile && modules.isFile && ProbeInputs.sha256(modules) == info.getString("modulesSha256")
+        if (!intact()) {
+            // The APK still holds the original, so a damaged copy never requires reinstalling the
+            // app, which would delete every world with it.
+            if (home.exists()) log("[runtime] Installed Java files are damaged; unpacking them again")
             val stage = File(context.filesDir, "$id.pending")
             stage.deleteRecursively()
             check(stage.mkdirs())
@@ -45,9 +51,11 @@ object ProbeRuntime {
                 }
                 assetZip.delete()
                 File(stage, ".complete").writeText(id)
+                DurableFiles.syncTree(stage)
                 if (home.exists()) home.deleteRecursively()
                 Files.move(stage.toPath(), home.toPath(), StandardCopyOption.ATOMIC_MOVE)
             } finally { stage.deleteRecursively() }
+            check(intact()) { "Unpacked Java boot modules are damaged. Free some storage, restart the device and try again." }
         }
         val links = Properties().apply { File(home, "native-links.properties").inputStream().use { load(it) } }
         // Refresh links after an APK update changes nativeLibraryDir.
@@ -63,12 +71,16 @@ object ProbeRuntime {
                 Files.createSymbolicLink(link.toPath(), destination)
             }
         }
-        val modules = File(home, "lib/modules")
-        require(modules.isFile && ProbeInputs.sha256(modules) == info.getString("modulesSha256")) {
-            "Installed Java boot modules are missing or corrupt; export the report before reinstalling this preview."
-        }
         log("[runtime] Boot modules verified: ${modules.length()} bytes, SHA-256 ${info.getString("modulesSha256")}")
         log("[runtime] JRE data and APK native libraries verified")
         return home
     }
+
+    /**
+     * Frees the space of runtimes that earlier app versions unpacked. Nothing can still be running
+     * from them: Android stops everything an app started before it installs an update.
+     */
+    internal fun removeOlder(files: File, home: File) = files.listFiles().orEmpty()
+        .filter { it != home && (File(it, "native-links.properties").isFile || File(it, "runtime-data.zip").isFile) }
+        .forEach { it.deleteRecursively() }
 }

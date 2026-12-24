@@ -27,6 +27,19 @@ class ClientStoreTest {
         assertArrayEquals(byteArrayOf(4,5,6), File(reopened.root,"packs/test.asset").readBytes())
         assertTrue(reopened.inventory.contains("Resource candidates: packs"))
     }
+    @Test fun pointerDamagedByAPowerCutIsRepairedAndNeverBlocksImportingAgain() {
+        val store = ClientStore(temp.newFolder("client")); val accepted = store.importZip(zip(files()).inputStream()) {}
+        val pointer = File(store.home, "current")
+        for (damage in listOf<(File) -> Unit>({ it.writeText("") }, { it.delete() })) {
+            damage(pointer); assertTrue(store.repairPointer()); assertEquals(accepted, store.current())
+        }
+        assertFalse(store.repairPointer())
+        accepted.root.parentFile!!.copyRecursively(File(store.home, "22222222-2222-2222-2222-222222222222"))
+        pointer.writeText(""); assertFalse(store.repairPointer())
+        assertThrows(Exception::class.java) { store.current() }
+        val again = store.importZip(zip(files()).inputStream()) {}
+        assertEquals(again, store.current())
+    }
     @Test fun unsafeMissingDuplicateAndOversizeImportsPreservePreviousGeneration() {
         val store = ClientStore(temp.newFolder("client")); val accepted = store.importZip(zip(files()).inputStream()) {}
         val bad = listOf(files() + ("../escape" to byteArrayOf(1)), files() + ("/absolute" to byteArrayOf(1)),

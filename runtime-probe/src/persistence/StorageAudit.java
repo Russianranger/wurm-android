@@ -18,9 +18,11 @@ public final class StorageAudit {
     private record Snapshot(String scope, String time, TreeMap<String, Stamp> files) {}
 
     public static void main(String[] args) throws Exception {
-        if (args.length != 4) throw new IllegalArgumentException("runtime, audit directory, world, baseline/check required");
+        if (args.length != 4) throw new IllegalArgumentException("runtime, audit directory, world, baseline/check/recover required");
         String mode = args[3];
-        if (!Set.of("baseline", "check").contains(mode)) throw new IllegalArgumentException("Unknown audit mode");
+        if (!Set.of("baseline", "check", "recover").contains(mode)) throw new IllegalArgumentException("Unknown audit mode");
+        // An interrupted world can hold unfinished transactions, which the server's next open would undo.
+        boolean recover = mode.equals("recover");
         Path root = Path.of(args[0]).toRealPath();
         Path store = Path.of(args[1]).toAbsolutePath().normalize();
         if (store.startsWith(root) || root.startsWith(store)) throw new IOException("Audit storage must be outside runtime");
@@ -40,7 +42,8 @@ public final class StorageAudit {
                 .append("\nWorking copy: ").append(root.getFileName()).append("\nWorld: ").append(world)
                 .append("\nScope: every regular file in the complete working runtime, including other worlds and localhost/sqlite.\n")
                 .append("SQLite opens disposable copies only. No table contents are exported.\n")
-                .append("Hash equality and quick_check do not prove Wurm saved a particular gameplay change.\n\n");
+                .append(recover ? "Unfinished transactions are rolled back on each copy, then every table and index is checked. Baselines are not used or changed.\n" : "")
+                .append("Hash equality and database checks do not prove Wurm saved a particular gameplay change.\n\n");
         try {
             Snapshot current = scan(root, scope);
             report.append("FILES=").append(current.files.size()).append(" BYTES=")
@@ -59,9 +62,10 @@ public final class StorageAudit {
                 if (!isDatabase(file)) continue;
                 if (++databases > 512) throw new IOException("Too many database candidates");
                 System.out.println("[audit] Checking database " + clean(name));
-                try { checkDatabase(root, name, current.files, store, report); }
+                try { checkDatabase(root, name, current.files, store, recover, report); }
                 catch (Exception failure) {
                     failures++;
+                    if (recover) System.out.println("[audit] DATABASE_DAMAGED " + clean(name));
                     report.append("DB_CHECK_FAILED ").append(clean(name)).append(" — ").append(clean(failure.toString())).append('\n');
                 }
             }
@@ -71,16 +75,14 @@ public final class StorageAudit {
             Snapshot after = scan(root, scope);
             if (!current.files.equals(after.files)) throw new IOException("Runtime changed during audit; no snapshot accepted");
             report.append("SOURCE_UNCHANGED: all source file bytes matched before and after database checks.\n");
+            String result = recover ? "WORLD_CHECK_PASSED" : mode.equals("baseline") ? "BASELINE_CAPTURED" : "STORAGE_CHECK_COMPLETE";
             if (mode.equals("baseline")) {
                 save(baseline, current);
                 Files.deleteIfExists(previous);
-                report.append("BASELINE_CAPTURED\n");
-            } else {
-                save(previous, current);
-                report.append("STORAGE_CHECK_COMPLETE\n");
-            }
+            } else if (!recover) save(previous, current);
+            report.append(result).append('\n');
             writeReport(store, report.toString());
-            System.out.println(mode.equals("baseline") ? "[audit] BASELINE_CAPTURED" : "[audit] STORAGE_CHECK_COMPLETE");
+            System.out.println("[audit] " + result);
         } catch (Exception failure) {
             report.append("AUDIT_FAILED: ").append(clean(failure.toString())).append('\n');
             writeReport(store, report.toString());
@@ -124,7 +126,7 @@ public final class StorageAudit {
         try (InputStream input = Files.newInputStream(file)) { return Arrays.equals(input.readNBytes(16), SQLITE); }
     }
 
-    private static void checkDatabase(Path root, String name, Map<String, Stamp> expected, Path store, StringBuilder report) throws Exception {
+    private static void checkDatabase(Path root, String name, Map<String, Stamp> expected, Path store, boolean recover, StringBuilder report) throws Exception {
         Path scratch = Files.createTempDirectory(store, "db-check-");
         try {
             Path source = root.resolve(name);
@@ -138,12 +140,14 @@ public final class StorageAudit {
                 if (!identity.equals(stamp(target))) throw new IOException("Database changed during copy");
             }
             Class.forName("org.sqlite.JDBC");
-            // URI encodes spaces/#/? in the path. mode=ro cannot create a missing database.
-            try (Connection db = DriverManager.getConnection("jdbc:sqlite:" + copy.toUri().toASCIIString() + "?mode=ro");
+            // URI encodes spaces/#/? in the path. Neither mode can create a missing database. Only a
+            // writable copy lets SQLite roll back a hot journal, exactly as the server's open would.
+            try (Connection db = DriverManager.getConnection("jdbc:sqlite:" + copy.toUri().toASCIIString() + (recover ? "?mode=rw" : "?mode=ro"));
                  Statement query = db.createStatement()) {
                 query.execute("PRAGMA query_only=ON");
-                try (ResultSet check = query.executeQuery("PRAGMA quick_check(20)")) {
-                    if (!check.next() || !"ok".equals(check.getString(1)) || check.next()) throw new IOException("SQLite quick_check did not return exactly ok");
+                try (ResultSet check = query.executeQuery(recover ? "PRAGMA integrity_check(20)" : "PRAGMA quick_check(20)")) {
+                    String first = check.next() ? check.getString(1) : null;
+                    if (!"ok".equals(first) || check.next()) throw new IOException("SQLite check did not return exactly ok: " + first);
                 }
                 List<String> tables = new ArrayList<>();
                 try (ResultSet rows = query.executeQuery("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")) {
@@ -161,7 +165,8 @@ public final class StorageAudit {
                 }
                 report.append("DB_OK ").append(clean(name)).append(" tables=").append(tables.size())
                         .append(" rows=").append(count).append(" sha256=").append(expected.get(name).sha)
-                        .append(" wal=").append(expected.containsKey(name + "-wal")).append('\n');
+                        .append(" wal=").append(expected.containsKey(name + "-wal"))
+                        .append(expected.containsKey(name + "-journal") ? " journal=true" : "").append('\n');
             }
         } finally { removeScratch(scratch); }
     }

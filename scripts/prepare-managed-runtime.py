@@ -28,6 +28,9 @@ def main():
     spec = importlib.util.spec_from_file_location("probe_packager", ROOT / "scripts/prepare-jvm-probe.py")
     probe = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(probe)
+    spec = importlib.util.spec_from_file_location("elf_pages", ROOT / "scripts/check-elf-pages.py")
+    pages = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pages)
     output = ROOT / "app/build/generated/managedRuntime"
     if output.exists():
         shutil.rmtree(output)
@@ -51,6 +54,9 @@ def main():
             if path.endswith(".so") or path in helpers:
                 if contents[:6] != b"\x7fELF\x02\x01" or int.from_bytes(contents[18:20], "little") != 183:
                     raise ValueError(f"Not ARM64 ELF: {path}")
+                unsafe = pages.problems(contents, pin["pageAlignment"])
+                if unsafe:
+                    raise ValueError(f"{path} doesn't match the runtime's pageAlignment: {unsafe}")
                 name = helpers.get(path, PurePosixPath(path).name)
                 if not re.fullmatch(r"lib[a-zA-Z0-9_]+\.so", name):
                     raise ValueError(f"Unsupported native name: {name}")
@@ -75,6 +81,8 @@ def main():
     if modules_hash is None or legal_count < 10 or not {"libjli.so", "libjvm.so", "libjava.so"}.issubset(native_hashes):
         raise ValueError("Incomplete runtime modules, notices or native libraries")
     probe.build_runner(os.environ.get("ANDROID_NDK_HOME", ""), native)
+    if pages.problems((native / "libwurmjvm_runner.so").read_bytes()):
+        raise ValueError("The native runner must support 16 KB pages")
     # Check the native dependency closure against libraries available to ordinary
     # Android apps. A missing extra runtime library must fail the APK build.
     readelf = Path(os.environ["ANDROID_NDK_HOME"]) / "toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
@@ -84,12 +92,15 @@ def main():
         for dependency in re.findall(r"\(NEEDED\).*?\[(.*?)\]", dynamic):
             if dependency not in system and not (native / dependency).is_file():
                 raise ValueError(f"Missing Android dependency {dependency} for {library.name}")
-    manifest = dict(id="wurm-jre17-0-20-build1", javaVersion="17.0.20", provider="OpenJDK + FCL Android port (source build)",
+    # The app unpacks a runtime once per ID. An updated app must never keep using another archive's files.
+    manifest = dict(id="wurm-jre17-0-20-" + pin["sha256"][:12], pageAlignment=pin["pageAlignment"], javaVersion="17.0.20", provider="OpenJDK + FCL Android port (source build)",
                     sourceCommit="8cbbca61432426a3441aa08838d930ef954ea1ba", modulesSha256=modules_hash,
                     archives={archive.name: pin}, nativeSha256=native_hashes,
                     dataSha256=hashlib.sha256((assets / "jre17-data.zip").read_bytes()).hexdigest())
     (assets / "jvm-runtime.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print("Packaged source-built Android Java 17.0.20, full legal notices and native process runner.")
+    if pin["pageAlignment"] < pages.PAGE:
+        print("::notice::This Java runtime was linked for 4 KB memory pages, so the app won't run on phones with 16 KB pages yet. See runtime-build/README.md.")
 
 
 if __name__ == "__main__":

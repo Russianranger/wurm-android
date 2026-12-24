@@ -20,12 +20,13 @@ data class GraphicsFrame(val width: Int, val height: Int, val sequence: Int, val
         return pixels
     }
     companion object {
+        const val MAGIC = 0x57554746
         fun read(file: File): GraphicsFrame = requireNotNull(readNewer(file, 0))
         /** Sequence is authoritative. Android 13 File.lastModified() drops sub-second precision. */
         fun readNewer(file: File, afterSequence: Int): GraphicsFrame? = readNewer(file, afterSequence, null)
         internal fun readNewer(file: File, afterSequence: Int, storage: FrameBuffers.Storage?): GraphicsFrame? = DataInputStream(file.inputStream().buffered()).use { input ->
             require(afterSequence >= 0) { "Invalid prior frame sequence" }
-            require(input.readInt() == 0x57554746) { "Unknown graphics frame magic" }
+            require(input.readInt() == MAGIC) { "Unknown graphics frame magic" }
             val version = input.readInt()
             require(version in 1..3) { "Unknown graphics frame format" }
             val width = input.readInt(); val height = input.readInt(); val sequence = input.readInt()

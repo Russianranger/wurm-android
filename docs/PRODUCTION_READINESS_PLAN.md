@@ -1,5 +1,9 @@
 # Production readiness proposal — 2026-09-13
 
+Update 2026-12-23: 0.11.0 implements the stable application ID, the persistent
+signing key and separate normal and diagnostics builds described below. Their
+comparison on the Thor is still open. See [HANDOFF.md](HANDOFF.md).
+
 Current progress (2026-09-13): the user reports 0.10.42 worked and authorized
 moving to the next milestone. Phase 4 starts with 0.10.43 bounded frame reuse,
 normal/verbose logging and retained performance measurements. See

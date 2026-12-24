@@ -118,6 +118,9 @@ the same as Android's package-signature compatibility.
 
 ## Signing foundation
 
+Since 0.11.0 releases use one permanent key; see [SIGNING.md](SIGNING.md). The
+following describes 0.10.39.
+
 Gradle accepts `WURM_SIGNING_STORE`, `WURM_SIGNING_PASSWORD`,
 `WURM_SIGNING_ALIAS` and `WURM_SIGNING_KEY_PASSWORD` for managed builds. If the
 store is supplied, all values must be present. Without it, the managed preview

@@ -4,5 +4,6 @@
   "sourceCommit": "8cbbca61432426a3441aa08838d930ef954ea1ba",
   "recipeCommit": "b9a87bedf1defb09ebdf661a16b5b7c8462559ee",
   "workflowRun": 34226155258,
-  "javaVersion": "17.0.20"
+  "javaVersion": "17.0.20",
+  "pageAlignment": 4096
 }
