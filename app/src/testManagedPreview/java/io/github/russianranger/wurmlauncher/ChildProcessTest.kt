@@ -9,7 +9,8 @@ import java.util.concurrent.TimeUnit
 
 class ChildProcessTest {
     private val started = mutableListOf<Process>()
-    private val self = ProcessHandle.current().pid().toInt()
+    // Tests compile against the Android SDK, which has no ProcessHandle.
+    private val self = Files.readSymbolicLink(File("/proc/self").toPath()).toString().toInt()
     private fun shell(script: String): Process = ProcessBuilder("sh", "-c", script).redirectErrorStream(true).start().also { process ->
         started += process
         assertEquals("ready", process.inputStream.bufferedReader().readLine())
