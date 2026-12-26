@@ -1,8 +1,68 @@
 # Wurm Android handoff
 
-Updated: 2026-12-23. Keep this file current when investigating, changing, or releasing the app. Start here when continuing in a new chat; then read the linked release/review documents and current source. Do not rely on a previous chat being available.
+Updated: 2026-12-25. Keep this file current when investigating, changing, or releasing the app. Start here when continuing in a new chat; then read the linked release/review documents and current source. Do not rely on a previous chat being available.
 
-## Current work — 0.11.1 the client can't start in 0.11.0
+## Current work — 0.11.2 Java for 16 KB memory pages
+
+Version 0.11.2/code 70. The packaged Java runtime changes from build 1 to build 2, nothing else.
+See the [release notes](RELEASE_0_11_2.md). It was held back until 0.11.1 worked on the Thor, so
+that a problem can be blamed on one change. **Prepared, not built by CI, published or run on a
+device yet.**
+
+- `runtime-build/runtime.json` is the unchanged file from the
+  [runtime release](https://github.com/Russianranger/wurm-android/releases/tag/runtime-17.0.20-android-2);
+  its comparison with build 1 is under "Published 0.11.0 verification".
+- Packaged with the repository's script into the published 0.11.1 APK: the APK check passes, and
+  all 35 libraries open with 4 KB and 16 KB pages. With build 1 only 5 did with 16 KB. The Android
+  library inside the SQLite JAR is safe for both sizes too; the loader test doesn't look at it,
+  but the JAR is pinned by hash.
+- The update from 0.11.1 was rehearsed with the real `ProbeRuntime`: new files unpacked, old
+  runtime removed, world untouched.
+- Then Java was started from that folder **with Android's own loader and C library** (next
+  section). `probe.RuntimeProbe` passes with the Android SQLite library and the network check. An
+  exercise of 29 parts (compiled code, G1 and Serial, stack overflow, mapped files, sockets,
+  fonts, images, encryption, Javassist, every native library) gives the same results with both
+  builds.
+- Not verified: a start with 16 KB pages, on any device or here. The Java patch, the starter and
+  the graphics code contain no fixed page size, and libraries that need the size ask the system.
+
+Next: publish with the user's approval, verify the download, then the short checklist on the Thor.
+
+### Starting the packaged Java without a phone
+
+`qemu-aarch64 -p 4096 -L ROOT …/lib/arm64/libwurmjvm_runner.so <the app's arguments>` works when
+`ROOT/system` holds Android 9's `bin/linker64` and `lib64/` with `ld-android`, `libc`, `libm`,
+`libdl`, `liblog` and `libc++`. They are in `system/arm` of
+[termux-docker](https://github.com/termux/termux-docker) before commit `148b93d`. Add a `libz.so`
+built from the zlib sources and an empty `libandroid.so`. Use the environment of
+`ProbeEnvironment`, make the libraries executable, run as a user other than root, and leave out
+`WURM_HEAP_TAGGING`, which needs Android 11.
+
+This reproduces the 0.11.0 failure with the phone's own message, and it opens the 0.11.1 library.
+Android 9 can't use 16 KB pages, so that size still needs `scripts/test-native-loading.py`. There
+is no EGL or OpenGL ES driver, so nothing is drawn.
+
+### Other devices: AYN Odin 3
+
+The user asked on 2026-12-25. Not run there yet; no needed change is known. It has Android 15, a
+Snapdragon 8 Elite with Adreno 830, and a kernel named `6.6.87-android15-8-maybe-dirty-4k`, so 4 KB
+pages. Nothing in the app checks for a device, and the controls use Android's standard codes.
+
+The open risk is the newer graphics driver. RetroArch showed a black picture there until it stopped
+using `glTexStorage` on Adreno 8xx
+([pull request 18758](https://github.com/libretro/RetroArch/pull/18758)). The pinned GL4ES never
+passes that call to the driver; it uses `glTexImage2D`. In the ES 2 mode used here, it calls
+extension-named driver functions only for several draw buffers, for pixel copies when the driver
+offers `GL_OES_draw_texture`, and for the program cache, which is off. Pipelined readback is off by
+default and falls back when unsupported.
+
+First test there: **Diagnostics → Client tests → JVM Graphics Test**, then **LWJGL Window / Input
+Test**. Both work without game files. Then move everything with a complete backup.
+
+## Previous release — 0.11.1 the client can't start in 0.11.0
+
+**Published on 2026-12-24 and verified. The user reported on 2026-12-25 that it runs on the Thor
+with no issue** (no support bundle).
 
 First device run of 0.11.0, support bundle of 2026-12-24T05:05Z, Android 13, 4 KB pages:
 
@@ -27,9 +87,22 @@ Fix in 0.11.1/code 69, [release notes](RELEASE_0_11_1.md):
   QEMU, in both page sizes, in every build. It passes 0.10.53, and it finds exactly this library
   in both 0.11.0 APKs, with the phone's error.
 
-**Prepared, not built by CI, published or run on a device yet.** Next: CI, publication, then the
-client on the Thor. After that, the prepared switch to Java runtime build 2 as 0.11.2: it is the
-same Java, only re-linked, and all its libraries open in both page sizes.
+### Published 0.11.1 verification
+
+Released from commit `71b3306d27810df87224fac073e5878d7d89a77f` (merge of pull request 2), tree
+`0d895d477e421efb9d0bd694e8a2deecc7b62dd0`; the tag points to that commit.
+
+- [Release](https://github.com/Russianranger/wurm-android/releases/tag/v0.11.1), published
+  2026-12-24T05:54:43Z as a prerelease with 69 assets. All 68 files listed in SHA256SUMS match
+  the downloads. `Wurm-Server.apk`: 61,310,836 bytes, SHA-256
+  `a71851938ab98bb9b3448d2cec591537bb43ade367a8d98e9c241dcb87a005c4`.
+  `Wurm-Server-Diagnostics.apk`: 69,458,310 bytes, SHA-256
+  `7a0185147b87bef6fe1b0cdbe2b5d7ac7485f81011ecb3dff3b6add969e76f5f`.
+- [CI 51519681215](https://github.com/Russianranger/wurm-android/actions/runs/51519681215): build
+  159220289752, publisher 159226740386. Host suite 231 tests, 35 expected private/platform skips.
+- Both downloaded APKs: package `io.github.russianranger.wurmlauncher.app`, code 69, one signer
+  with the pinned certificate, managed verifier and loader test pass; 0.11.0 fails both.
+- Against 0.11.0, only the five graphics and sound libraries, the version and file dates differ.
 
 ## Previous release — 0.11.0 permanent app and data safety
 
@@ -38,7 +111,7 @@ key, frame writes to storage, force stop, the remaining ways to lose world data,
 collector, ASan in the released app, 16 KB memory pages, and updating or removing mods.
 Version 0.11.0/code 68. See the [release notes and migration](RELEASE_0_11_0.md) and the
 [signing guide](SIGNING.md). **Published on 2026-12-24 and verified. The server runs on the
-device, but the client can't start; use 0.11.1.**
+device, but the client can't start; use 0.11.1 or later.**
 
 Rules for every release from now on:
 
@@ -80,7 +153,7 @@ What changed:
 - **Two builds from the same sources**: `managedPreview` (the app, no ASan, not debuggable) and
   `managedDiagnostics` (ASan, debuggable, same ID and key). `run-as` needs the second one.
 - **16 KB pages** (`scripts/check-elf-pages.py`): enforced for every library built here. The
-  pinned Java runtime is still 4 KB; `runtime-build/` now builds a 16 KB one.
+  Java runtime in 0.11.0 and 0.11.1 is still 4 KB; 0.11.2 replaces it.
 - **Mods** (`ModStore.kt`): update keeps settings and saved files, remove deletes one mod, and
   only enabled mods are checked before a start.
 - **Bundled runtime** (`ProbeRuntime.kt`): unpacks itself again when damaged and removes the
@@ -106,8 +179,8 @@ Host evidence, no device claims:
   password and fingerprint. `create-signing-key.ps1` ran on PowerShell 7.4 and passes
   Microsoft's compatibility check for 5.1, but was not run on Windows.
 
-Next: device checks from the release notes, with 0.11.1. Then compare G1 with Serial, and the
-normal with the diagnostics build, on the Thor.
+Still open on the Thor: the device checks from these release notes that go beyond normal play, and
+comparing G1 with Serial and the normal with the diagnostics build.
 
 ### Published 0.11.0 verification
 
@@ -129,7 +202,7 @@ Released from commit `9fe52134cd5c6bd62209b904074b7c45df4e822d` (merge of pull r
   CI 51504994507, archive SHA-256
   `0ed1b8eddc39cc89e074201f1b297a26549b910d7b85cda7cd1e9f94eeca05bc`. The same 231 files as build 1
   with the same dependencies, symbols and section sizes; of 20,591 Java entries only three
-  generated ones differ, in build hashes. Not used by the app yet.
+  generated ones differ, in build hashes. The app uses it since 0.11.2.
 
 ## Previous release — 0.10.53 allocation pauses and client-work stalls
 
