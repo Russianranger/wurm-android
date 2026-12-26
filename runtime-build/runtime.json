@@ -1,9 +1,9 @@
 {
-  "url": "https://github.com/Russianranger/wurm-android/releases/download/runtime-17.0.20-android-1/android-jre17.0.20-arm64.tar.xz",
-  "sha256": "36b82145bfc23f597ef5d996b73e458a5b0faf84ecdcb054079dff4a96b78a5b",
+  "url": "https://github.com/Russianranger/wurm-android/releases/download/runtime-17.0.20-android-2/android-jre17.0.20-arm64.tar.xz",
+  "sha256": "0ed1b8eddc39cc89e074201f1b297a26549b910d7b85cda7cd1e9f94eeca05bc",
   "sourceCommit": "8cbbca61432426a3441aa08838d930ef954ea1ba",
-  "recipeCommit": "b9a87bedf1defb09ebdf661a16b5b7c8462559ee",
-  "workflowRun": 34226155258,
+  "recipeCommit": "9fe52134cd5c6bd62209b904074b7c45df4e822d",
+  "workflowRun": 51504994507,
   "javaVersion": "17.0.20",
-  "pageAlignment": 4096
+  "pageAlignment": 16384
 }
